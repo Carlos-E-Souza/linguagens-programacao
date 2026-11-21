@@ -8,6 +8,7 @@ import {
   openConversation,
   removeMember,
   retryMessage,
+  searchMessages,
   saveDraft,
   searchMessages,
   searchUsers,
