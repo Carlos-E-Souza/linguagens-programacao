@@ -16,6 +16,8 @@ Cliente desktop do chat em tempo real, feito com [Wails](https://wails.io). Tem 
 main.go, app.go          App exposta à interface (métodos viram wailsjs/go/main/App.js)
 live.go, sync.go         mensagens ao vivo, status, presença e sincronização após reconexão
 conversations.go         busca de pessoas, conversas individuais, grupos e membros
+drafts.go                rascunhos por conversa (LoadDraft, SaveDraft)
+e2e_test.go              teste ponta a ponta com três clientes contra um servidor real
 internal/
   api/                   cliente REST e modelos (User, Conversation, Member, Message)
   cache/                 SQLite local por usuário: sessão, conversas, membros, mensagens, fila e rascunhos

@@ -18,6 +18,7 @@ do roteamento das mensagens em tempo real e da persistência do histórico.
 
 ```
 cmd/server/            ponto de entrada (main)
+cmd/loadgen/           gerador de carga simples (N clientes WebSocket)
 internal/
   config/              leitura das variáveis de ambiente
   auth/                tokens JWT e hash de senhas
