@@ -36,7 +36,11 @@ Responsável por autenticação, gerenciamento de usuários e conversas, roteame
 
 ### Aplicação 2: Cliente Desktop (Wails + Vite + Vanilla JS)
 
-A camada Go do Wails mantém a conexão WebSocket com o servidor, cuida da reconexão automática, da fila de mensagens pendentes e do cache local, e repassa os eventos para a interface por meio do sistema de eventos do Wails (`runtime.EventsEmit`). A interface, em HTML, CSS e JavaScript puros, exibe a lista de conversas, a janela de chat, a criação de grupos, os indicadores de presença (online/offline), “digitando...” e o status de cada mensagem (enviada, entregue, lida).
+A camada Go do Wails mantém a conexão WebSocket com o servidor, cuida da reconexão automática, da fila de mensagens pendentes e do cache local, e repassa os eventos para a interface por meio do sistema de eventos do Wails (`runtime.EventsEmit`). A interface, em HTML, CSS e JavaScript puros, exibe a lista de conversas, a janela de chat, a criação de grupos, os indicadores de presença (online/offline) e o status de cada mensagem (enviada, entregue, lida). O texto ainda não enviado fica salvo como rascunho por conversa no cache local.
+
+### Teste de carga
+
+O módulo `teste-carga/` simula 100 usuários trocando mensagens em conversas diretas e em grupo contra o servidor real, mede latência, perdas, duplicatas e ordem, e coleta perfis do servidor via pprof. Detalhes em [`teste-carga/README.md`](teste-carga/README.md).
 
 ## Convenção de nomes
 
@@ -52,7 +56,7 @@ escritos em português, citando os identificadores em inglês.
 | Funções e tipos         | `config.Load`, `auth.GenerateToken`, `hub.Hub`, `store.Pool`                   |
 | Banco de dados          | `users`, `conversations`, `conversation_members`, `messages`, `last_read`       |
 | Envelope WebSocket      | `{"type": "message.send", "data": {...}}`                                      |
-| Tipos de evento WS      | `message.ack`, `message.new`, `message.status`, `presence`, `typing`, `sync`   |
+| Tipos de evento WS      | `message.ack`, `message.new`, `message.status`, `presence`, `sync`             |
 | Variáveis de ambiente   | `SERVER_ADDRESS`, `DATABASE_PATH`, `JWT_SECRET`, `PERSISTENCE_WORKERS`         |
 
 ## Recursos do Go Explorados
