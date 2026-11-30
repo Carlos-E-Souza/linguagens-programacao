@@ -10,7 +10,6 @@ import {
   retryMessage,
   searchMessages,
   saveDraft,
-  searchMessages,
   searchUsers,
   sendMessage,
   startDirectConversation,
