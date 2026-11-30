@@ -369,7 +369,7 @@
             <p>
               A camada Go mantém o WebSocket, reconecta sozinha, guarda a fila de pendentes e um cache local em
               SQLite. A interface em HTML, CSS e JS puros mostra conversas, grupos, presença e o status de cada
-              mensagem (enviada, entregue, lida).
+              mensagem (enviada, entregue, lida). O texto não enviado fica salvo como rascunho por conversa.
             </p>
             <p style="margin-top:.8rem"><a href="https://github.com/Carlos-E-Souza/linguagens-programacao/tree/main/front-end" target="_blank" rel="noopener">Ver <code>front-end/</code> ↗</a></p>
           </article>
@@ -587,7 +587,7 @@ for {
         <h2>Estrutura de pastas<a class="anchor" href="#estrutura" aria-hidden="true">#</a></h2>
         <pre><code>back-end/                <span class="c">servidor Go</span>
   cmd/server/            <span class="c">entrada: config, banco, hub, pool, HTTP, shutdown</span>
-  cmd/loadgen/           <span class="c">teste de carga: N clientes WS</span>
+  cmd/loadgen/           <span class="c">carga simples: N clientes WS</span>
   internal/config/       <span class="c">variáveis de ambiente</span>
   internal/auth/         <span class="c">bcrypt e JWT</span>
   internal/db/           <span class="c">SQLite, migrações, repositórios</span>
@@ -596,16 +596,15 @@ for {
   internal/hub/          <span class="c">roteamento, presença, status, sync</span>
   internal/store/        <span class="c">worker pool de persistência</span>
   internal/ws/           <span class="c">envelope e payloads do protocolo</span>
-  docs/                  <span class="c">plano, protocolo e modelo de dados</span>
 front-end/               <span class="c">cliente desktop Wails</span>
-  app.go, live.go, sync.go, conversations.go
+  app.go, live.go, sync.go, conversations.go, drafts.go
   internal/api/          <span class="c">cliente REST</span>
-  internal/cache/        <span class="c">SQLite local por usuário</span>
+  internal/cache/        <span class="c">SQLite local por usuário (sessão, mensagens, fila, rascunhos)</span>
   internal/wsclient/     <span class="c">WS com heartbeat e reconexão</span>
   internal/queue/        <span class="c">fila de pendentes</span>
   internal/events/       <span class="c">eventos para a interface</span>
   frontend/src/          <span class="c">screens, components, actions, state, bridge</span>
-  docs/                  <span class="c">plano, métodos de App e validação</span>
+  e2e_test.go            <span class="c">ponta a ponta com 3 clientes contra servidor real</span>
 teste-carga/             <span class="c">teste de carga (módulo próprio)</span>
   main.go                <span class="c">fases: preparação, conexão, carga, drenagem, relatório</span>
   internal/protocol/     <span class="c">cópia do contrato WS</span>
@@ -613,7 +612,8 @@ teste-carga/             <span class="c">teste de carga (módulo próprio)</span
   internal/client/       <span class="c">cliente leve REST + WS</span>
   internal/metrics/      <span class="c">latência, perdas, duplicatas, ordem</span>
   internal/profiler/     <span class="c">amostras de goroutines e heap via pprof</span>
-  internal/report/       <span class="c">relatório em results/</span>
+  internal/report/       <span class="c">gera o relatório</span>
+  results/               <span class="c">relatórios e perfis pprof de cada execução</span>
 Makefile                 <span class="c">atalhos: make help</span></code></pre>
       </section>
 
@@ -630,7 +630,7 @@ Makefile                 <span class="c">atalhos: make help</span></code></pre>
               <tr><td>Persistência em worker pool</td><td>Gravar no banco não atrasa a entrega</td></tr>
               <tr><td>Cliente lento é desconectado</td><td>Um canal cheio não trava os demais</td></tr>
               <tr><td>WS autenticado pelo header</td><td>O cliente WS é Go, não navegador</td></tr>
-              <tr><td>Cache local SQLite por usuário</td><td>Sessão e fila de pendentes sobrevivem a reinício</td></tr>
+              <tr><td>Cache local SQLite por usuário</td><td>Sessão, fila de pendentes e rascunhos sobrevivem a reinício</td></tr>
               <tr><td>pprof só com <code>DEV_MODE</code></td><td>Endpoints de profiling não têm autenticação</td></tr>
               <tr><td>Teste de carga em módulo próprio</td><td>Não dá para importar <code>internal/</code> de outro módulo; mede o servidor sem o custo do cache do cliente</td></tr>
               <tr><td>Usuários e grupos fixos na carga</td><td>Reexecução só reenvia mensagens</td></tr>
