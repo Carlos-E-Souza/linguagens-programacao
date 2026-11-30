@@ -216,16 +216,6 @@
     }
     .note p:last-child { margin: 0; }
 
-    /* Vídeo */
-    .video-frame {
-      position: relative; aspect-ratio: 16 / 9; border: 1px solid var(--line); border-radius: var(--radius);
-      background: var(--surface-2); overflow: hidden;
-    }
-    .video-frame iframe, .video-frame video { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #000; }
-    .video-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .8rem; text-align: center; padding: 1.5rem; color: var(--muted); font-size: .95rem; }
-    .play { width: 3.6rem; height: 3.6rem; border-radius: 50%; border: 1px solid var(--accent); display: grid; place-items: center; color: var(--accent); background: var(--accent-soft); }
-    .play svg { width: 1.3rem; height: 1.3rem; margin-left: .15rem; }
-
     /* Rodapé */
     footer { border-top: 1px solid var(--line); padding: 1.8rem 1.25rem; color: var(--muted); font-size: .9rem; }
     .foot { max-width: 52rem; margin: 0 auto; display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; justify-content: space-between; }
@@ -277,7 +267,6 @@
       <a href="#arquitetura" data-nav="arquitetura">Arquitetura</a>
       <a href="#api-rest" data-nav="api-rest">Referência</a>
       <a href="#como-rodar" data-nav="como-rodar">Guia</a>
-      <a href="#video" data-nav="video">Vídeo</a>
     </div>
     <div class="nav-tools">
       <button class="icon-btn" id="themeBtn" aria-label="Alternar tema claro/escuro">
@@ -301,7 +290,6 @@
     <div class="side-group">
       <p class="side-title">Conceitos</p>
       <a href="#recursos-go">Recursos de Go</a>
-      <a href="#confiabilidade">Confiabilidade</a>
       <a href="#teste-carga">Teste de carga</a>
     </div>
     <div class="side-group">
@@ -309,13 +297,10 @@
       <a href="#api-rest">API REST</a>
       <a href="#protocolo-ws">Protocolo WebSocket</a>
       <a href="#estrutura">Estrutura de pastas</a>
-      <a href="#decisoes">Decisões de projeto</a>
     </div>
     <div class="side-group">
       <p class="side-title">Guia</p>
       <a href="#como-rodar">Como rodar</a>
-      <a href="#convencoes">Convenções</a>
-      <a href="#video">Vídeo</a>
     </div>
   </aside>
   <div class="scrim" id="scrim"></div>
@@ -459,31 +444,6 @@ for {
 }</code></pre>
       </section>
 
-      <!-- ================= CONFIABILIDADE ================= -->
-      <section class="doc" id="confiabilidade">
-        <h2>Confiabilidade<a class="anchor" href="#confiabilidade" aria-hidden="true">#</a></h2>
-        <p>
-          O TCP já trata perda, retransmissão e ordem no transporte. O projeto complementa isso na camada de
-          aplicação:
-        </p>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Mecanismo</th><th>Garante</th></tr></thead>
-            <tbody>
-              <tr><td><code>client_id</code> (UUID do cliente)</td><td>Reenvio sem duplicatas no servidor</td></tr>
-              <tr><td><code>message.ack</code></td><td>Mensagem sem ACK fica na fila e é reenviada após reconectar</td></tr>
-              <tr><td><code>sequence</code> por conversa</td><td>Ordem de exibição; atribuída pelo Hub, sem condição de corrida</td></tr>
-              <tr><td><code>sync</code> / <code>sync.end</code></td><td>Recuperação do que chegou enquanto o cliente estava offline</td></tr>
-              <tr><td>Heartbeat (<code>PING_INTERVAL</code>, <code>PONG_TIMEOUT</code>)</td><td>Conexões mortas são detectadas e liberadas</td></tr>
-              <tr><td>Backoff com jitter (1s → 30s)</td><td>Reconexão automática sem sobrecarregar o servidor</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <p>Status de uma mensagem no cliente:</p>
-        <pre><code>pending → sent (ACK) → delivered → read
-        ↘ failed (erro definitivo do servidor)</code></pre>
-      </section>
-
       <!-- ================= TESTE DE CARGA ================= -->
       <section class="doc" id="teste-carga">
         <h2>Teste de carga<a class="anchor" href="#teste-carga" aria-hidden="true">#</a></h2>
@@ -500,7 +460,7 @@ for {
           <li>1 mensagem/s por usuário durante 60 s, mais 5 s de drenagem; destinatários enviam <code>message.delivered</code> e <code>message.read</code>.</li>
           <li>Usuários e grupos são reaproveitados entre execuções; <code>make load-reset</code> apaga o banco.</li>
         </ul>
-        <h3>Resultado de uma execução (25/11/2026)</h3>
+        <h3>Resultado de uma execução</h3>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Métrica</th><th>Valor</th></tr></thead>
@@ -617,28 +577,6 @@ teste-carga/             <span class="c">teste de carga (módulo próprio)</span
 Makefile                 <span class="c">atalhos: make help</span></code></pre>
       </section>
 
-      <!-- ================= DECISÕES ================= -->
-      <section class="doc" id="decisoes">
-        <h2>Decisões de projeto<a class="anchor" href="#decisoes" aria-hidden="true">#</a></h2>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Decisão</th><th>Por quê</th></tr></thead>
-            <tbody>
-              <tr><td>SQLite via <code>modernc.org/sqlite</code></td><td>Go puro, dispensa CGO</td></tr>
-              <tr><td><code>net/http</code> sem framework</td><td>Foco nos recursos da própria linguagem</td></tr>
-              <tr><td><code>sequence</code> atribuída pelo Hub</td><td>Goroutine única, sem condição de corrida</td></tr>
-              <tr><td>Persistência em worker pool</td><td>Gravar no banco não atrasa a entrega</td></tr>
-              <tr><td>Cliente lento é desconectado</td><td>Um canal cheio não trava os demais</td></tr>
-              <tr><td>WS autenticado pelo header</td><td>O cliente WS é Go, não navegador</td></tr>
-              <tr><td>Cache local SQLite por usuário</td><td>Sessão, fila de pendentes e rascunhos sobrevivem a reinício</td></tr>
-              <tr><td>pprof só com <code>DEV_MODE</code></td><td>Endpoints de profiling não têm autenticação</td></tr>
-              <tr><td>Teste de carga em módulo próprio</td><td>Não dá para importar <code>internal/</code> de outro módulo; mede o servidor sem o custo do cache do cliente</td></tr>
-              <tr><td>Usuários e grupos fixos na carga</td><td>Reexecução só reenvia mensagens</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
       <!-- ================= COMO RODAR ================= -->
       <section class="doc" id="como-rodar">
         <h2>Como rodar<a class="anchor" href="#como-rodar" aria-hidden="true">#</a></h2>
@@ -668,39 +606,6 @@ make load-reset  <span class="c"># apaga o banco da carga (com o servidor parado
           <p>Fora do modo dev, o servidor exige <code>JWT_SECRET</code>. Copie <code>back-end/.env.example</code> para <code>.env</code> e ajuste os valores.</p>
         </div>
       </section>
-
-      <!-- ================= CONVENÇÕES ================= -->
-      <section class="doc" id="convencoes">
-        <h2>Convenções<a class="anchor" href="#convencoes" aria-hidden="true">#</a></h2>
-        <p>
-          <strong>Identificadores em inglês</strong> em todas as camadas (pacotes, funções, tabelas, endpoints,
-          tipos WS, chaves JSON): um dado mantém o mesmo nome do SQL ao JavaScript.
-          <strong>Documentação, comentários e textos da interface em português.</strong>
-        </p>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Camada</th><th>Exemplo</th></tr></thead>
-            <tbody>
-              <tr><td>Pacotes</td><td><code>internal/hub</code>, <code>internal/store</code></td></tr>
-              <tr><td>Banco</td><td><code>conversation_members</code>, <code>last_read</code></td></tr>
-              <tr><td>Envelope WS</td><td><code>{"type": "message.send", "data": {…}}</code></td></tr>
-              <tr><td>Ambiente</td><td><code>SERVER_ADDRESS</code>, <code>JWT_SECRET</code></td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- ================= VÍDEO ================= -->
-      <section class="doc" id="video">
-        <h2>Vídeo<a class="anchor" href="#video" aria-hidden="true">#</a></h2>
-        <p>Demonstração: login, conversa individual, grupo, presença online e reconexão após uma queda.</p>
-        <div class="video-frame" id="videoFrame">
-          <div class="video-empty">
-            <div class="play"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4l14 8-14 8z"/></svg></div>
-            <p>O vídeo será exibido aqui. Informe o link na constante <code>VIDEO_URL</code> no final deste arquivo.</p>
-          </div>
-        </div>
-      </section>
     </main>
 
     <footer>
@@ -712,13 +617,6 @@ make load-reset  <span class="c"># apaga o banco da carga (com o servidor parado
   </div>
 
   <script>
-    /* ---------- Configuração do vídeo ----------
-       Cole aqui o link do vídeo. Aceita:
-       - YouTube:  https://www.youtube.com/watch?v=XXXX  ou  https://youtu.be/XXXX
-       - Arquivo:  ./demo.mp4  (na mesma pasta do index.html)
-       Deixe vazio para mostrar o espaço reservado. */
-    const VIDEO_URL = "";
-
     (function () {
       const root = document.documentElement;
 
@@ -747,10 +645,9 @@ make load-reset  <span class="c"># apaga o banco da carga (com o servidor parado
       const sideLinks = [...sidebar.querySelectorAll("a")];
       const navGroups = {
         apresentacao: ["apresentacao", "aplicacoes"],
-        arquitetura: ["arquitetura", "funcionamento", "recursos-go", "confiabilidade", "teste-carga"],
-        "api-rest": ["api-rest", "protocolo-ws", "estrutura", "decisoes"],
-        "como-rodar": ["como-rodar", "convencoes"],
-        video: ["video"],
+        arquitetura: ["arquitetura", "funcionamento", "recursos-go", "teste-carga"],
+        "api-rest": ["api-rest", "protocolo-ws", "estrutura"],
+        "como-rodar": ["como-rodar"],
       };
       const navLinks = [...document.querySelectorAll(".nav-links a")];
       const sections = sideLinks.map((a) => document.querySelector(a.getAttribute("href"))).filter(Boolean);
@@ -772,26 +669,6 @@ make load-reset  <span class="c"># apaga o banco da carga (com o servidor parado
       }
       onScroll();
       window.addEventListener("scroll", onScroll, { passive: true });
-
-      /* Vídeo */
-      if (VIDEO_URL) {
-        const frame = document.getElementById("videoFrame");
-        const m = VIDEO_URL.match(/(?:youtu\.be\/|v=|embed\/)([\w-]{11})/);
-        let el;
-        if (m) {
-          el = document.createElement("iframe");
-          el.src = "https://www.youtube-nocookie.com/embed/" + m[1];
-          el.title = "Demonstração do projeto";
-          el.allow = "accelerometer; encrypted-media; picture-in-picture; fullscreen";
-          el.allowFullscreen = true;
-        } else {
-          el = document.createElement("video");
-          el.src = VIDEO_URL;
-          el.controls = true;
-          el.preload = "metadata";
-        }
-        frame.replaceChildren(el);
-      }
     })();
   </script>
 </body>
