@@ -26,8 +26,8 @@ import (
 const shutdownTimeout = 15 * time.Second
 
 func main() {
-	if err := run(); err != nil {
-		slog.Error("server stopped with error", "error", err)
+	if failure := run(); failure != nil {
+		slog.Error("server stopped with error", "error", failure)
 		os.Exit(1)
 	}
 }
@@ -35,9 +35,9 @@ func main() {
 // run contém a lógica real para que todo caminho de falha possa devolver
 // um erro em vez de chamar os.Exit, que pularia a limpeza adiada (defer).
 func run() error {
-	cfg, err := config.Load()
-	if err != nil {
-		return err
+	configuration, failure := config.Load()
+	if failure != nil {
+		return failure
 	}
 
 	// Logs em JSON por padrão: uma linha por evento, fácil de filtrar com
@@ -46,99 +46,99 @@ func run() error {
 		Level: slog.LevelInfo,
 	})))
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signalContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	handle, err := db.Open(ctx, cfg.DatabasePath)
-	if err != nil {
-		return err
+	handle, failure := db.Open(signalContext, configuration.DatabasePath)
+	if failure != nil {
+		return failure
 	}
 	defer handle.Close()
 
-	if err := db.Migrate(ctx, handle); err != nil {
-		return err
+	if failure := db.Migrate(signalContext, handle); failure != nil {
+		return failure
 	}
 
 	store := db.NewStore(handle)
 
-	issuer, err := auth.NewTokenIssuer(cfg.JWTSecret, cfg.TokenExpiry)
-	if err != nil {
-		return err
+	issuer, failure := auth.NewTokenIssuer(configuration.JWTSecret, configuration.TokenExpiry)
+	if failure != nil {
+		return failure
 	}
 
 	// O pool de persistência e o hub sobem antes do servidor HTTP para que
 	// uma requisição que chegue de imediato já encontre os dois prontos.
 	//
-	// O pool não fica preso a ctx de propósito: ctx é cancelado pelo sinal,
+	// O pool não fica preso a signalContext de propósito: signalContext é cancelado pelo sinal,
 	// enquanto o hub ainda pode aceitar mensagens até ser parado mais
 	// abaixo. O pool só para por pool.Shutdown, que o drena.
-	pool := storepkg.NewPool(store, storepkg.DefaultOptions(cfg.PersistenceQueueSize, cfg.PersistenceWorkers))
+	pool := storepkg.NewPool(store, storepkg.DefaultOptions(configuration.PersistenceQueueSize, configuration.PersistenceWorkers))
 
-	realtime := hub.New(cfg, store, pool)
+	realtime := hub.New(configuration, store, pool)
 
-	hubCtx, stopHub := context.WithCancel(context.Background())
+	hubContext, stopHub := context.WithCancel(context.Background())
 	defer stopHub()
 
 	var background sync.WaitGroup
 	background.Add(1)
 	go func() {
 		defer background.Done()
-		realtime.Run(hubCtx)
+		realtime.Run(hubContext)
 	}()
 
-	api := httputil.NewServer(cfg, store, auth.DefaultHasher(), issuer)
-	api.SetHub(realtime)
+	apiServer := httputil.NewServer(configuration, store, auth.DefaultHasher(), issuer)
+	apiServer.SetHub(realtime)
 
 	// A ordem importa: Recover fica por fora para capturar também um panic
 	// disparado dentro do próprio Logging.
-	handler := middleware.Recover(middleware.Logging(api.Routes()))
+	handler := middleware.Recover(middleware.Logging(apiServer.Routes()))
 
 	// O profiler roda em endereço próprio para que a porta pública nunca o
 	// exponha. config.Load já recusa PPROF_ADDRESS fora do modo dev, por
 	// isso nenhuma proteção extra é necessária aqui.
-	debugServer, err := startDebugServer(cfg)
-	if err != nil {
-		return err
+	debugServer, failure := startDebugServer(configuration)
+	if failure != nil {
+		return failure
 	}
 
 	server := &http.Server{
-		Addr:              cfg.ServerAddress,
+		Addr:              configuration.ServerAddress,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
-	errCh := make(chan error, 1)
+	errorChannel := make(chan error, 1)
 	go func() {
-		slog.Info("server listening", "address", cfg.ServerAddress)
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
+		slog.Info("server listening", "address", configuration.ServerAddress)
+		if failure := server.ListenAndServe(); failure != nil && !errors.Is(failure, http.ErrServerClosed) {
+			errorChannel <- failure
 			return
 		}
-		errCh <- nil
+		errorChannel <- nil
 	}()
 
 	select {
-	case err := <-errCh:
-		return err
+	case failure := <-errorChannel:
+		return failure
 
-	case <-ctx.Done():
+	case <-signalContext.Done():
 		slog.Info("shutdown signal received, draining connections")
 	}
 
 	// Para de aceitar novas requisições e espera as que estão em andamento.
-	// O contexto é novo de propósito: ctx já está cancelado neste ponto,
+	// O contexto é novo de propósito: signalContext já está cancelado neste ponto,
 	// então reutilizá-lo abortaria a drenagem na hora.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	shutdownContext, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		return err
+	if failure := server.Shutdown(shutdownContext); failure != nil {
+		return failure
 	}
 
 	if debugServer != nil {
-		if err := debugServer.Shutdown(shutdownCtx); err != nil {
-			slog.Warn("debug server did not stop cleanly", "error", err)
+		if failure := debugServer.Shutdown(shutdownContext); failure != nil {
+			slog.Warn("debug server did not stop cleanly", "error", failure)
 		}
 	}
 
@@ -148,8 +148,8 @@ func run() error {
 	stopHub()
 	background.Wait()
 
-	if err := pool.Shutdown(shutdownCtx); err != nil {
-		return err
+	if failure := pool.Shutdown(shutdownContext); failure != nil {
+		return failure
 	}
 
 	slog.Info("server stopped cleanly")
@@ -163,28 +163,28 @@ func run() error {
 // que uma instalação pública não os alcance nem adivinhando o caminho, e
 // para que o profiler fique acessível sem autenticação enquanto a API
 // continua protegida.
-func startDebugServer(cfg config.Config) (*http.Server, error) {
-	if cfg.PprofAddress == "" {
+func startDebugServer(configuration config.Config) (*http.Server, error) {
+	if configuration.PprofAddress == "" {
 		return nil, nil
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/debug/pprof/", pprof.Index)
-	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
-	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
-	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	router := http.NewServeMux()
+	router.HandleFunc("/debug/pprof/", pprof.Index)
+	router.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	router.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	router.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	router.HandleFunc("/debug/pprof/trace", pprof.Trace)
 
 	debugServer := &http.Server{
-		Addr:              cfg.PprofAddress,
-		Handler:           mux,
+		Addr:              configuration.PprofAddress,
+		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	go func() {
-		slog.Warn("pprof debug server listening (development only)", "address", cfg.PprofAddress)
-		if err := debugServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("pprof server stopped", "error", err)
+		slog.Warn("pprof debug server listening (development only)", "address", configuration.PprofAddress)
+		if failure := debugServer.ListenAndServe(); failure != nil && !errors.Is(failure, http.ErrServerClosed) {
+			slog.Error("pprof server stopped", "error", failure)
 		}
 	}()
 

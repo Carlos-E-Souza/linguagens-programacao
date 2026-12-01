@@ -35,40 +35,40 @@ const maxMessageChars = 4000
 // App é a estrutura exposta para a interface pelo Wails. Seus métodos públicos viram funções em
 // wailsjs/go/main/App.js; os erros devolvidos chegam à interface como promessas rejeitadas com texto amigável.
 type App struct {
-	ctx       context.Context
-	serverURL string
-	wsURL     string
-	api       *api.Client
-	emit      events.Emitter
+	wailsContext context.Context
+	serverURL    string
+	wsURL        string
+	apiClient    *api.Client
+	emit         events.Emitter
 
-	mu      sync.Mutex
+	mutex   sync.Mutex
 	session *session
 }
 
 // session agrupa o que existe apenas enquanto há um usuário logado. Goroutines em segundo plano guardam o ponteiro
 // da sessão em que nasceram e descartam o resultado se ela já tiver terminado.
 type session struct {
-	user   api.User
-	cache  *cache.Cache
-	ws     *wsclient.Client
-	queue  *queue.Queue
-	ctx    context.Context
-	cancel context.CancelFunc
-	wsDone chan struct{}
-	ended  bool
+	user           api.User
+	cache          *cache.Cache
+	wsClient       *wsclient.Client
+	queue          *queue.Queue
+	sessionContext context.Context
+	cancel         context.CancelFunc
+	wsDone         chan struct{}
+	ended          bool
 
 	// A conexão WebSocket e consume usam estes campos ao sincronizar após reconectar.
-	syncMu         sync.Mutex
+	syncMutex      sync.Mutex
 	syncGeneration uint64
 	syncActive     bool
 	syncFrom       map[int64]int64
 	syncMessages   []api.Message
 
-	refreshMu           sync.Mutex
+	refreshMutex        sync.Mutex
 	refreshRetryPending bool
 
 	// fillGap usa estes campos para não buscar o mesmo buraco duas vezes ao mesmo tempo.
-	gapMu      sync.Mutex
+	gapMutex   sync.Mutex
 	gapFilling map[int64]bool
 }
 
@@ -78,40 +78,40 @@ func NewApp() *App {
 	if serverURL == "" {
 		serverURL = defaultServerURL
 	}
-	wsURL, err := wsclient.URLFromServer(serverURL)
-	if err != nil {
-		log.Printf("SERVER_URL inválida (%v); usando %s", err, defaultServerURL)
+	wsURL, failure := wsclient.URLFromServer(serverURL)
+	if failure != nil {
+		log.Printf("SERVER_URL inválida (%v); usando %s", failure, defaultServerURL)
 		serverURL = defaultServerURL
 		wsURL, _ = wsclient.URLFromServer(serverURL)
 	}
-	a := &App{serverURL: serverURL, wsURL: wsURL, api: api.NewClient(serverURL)}
-	a.api.OnUnauthorized = func() { go a.expireSession(nil) }
-	a.emit = func(string, ...any) {}
-	return a
+	app := &App{serverURL: serverURL, wsURL: wsURL, apiClient: api.NewClient(serverURL)}
+	app.apiClient.OnUnauthorized = func() { go app.expireSession(nil) }
+	app.emit = func(string, ...any) {}
+	return app
 }
 
 // startup é chamado pelo Wails ao iniciar; guarda o contexto usado pelo runtime.
-func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
-	a.emit = func(name string, data ...any) { runtime.EventsEmit(ctx, name, data...) }
+func (app *App) startup(requestContext context.Context) {
+	app.wailsContext = requestContext
+	app.emit = func(name string, data ...any) { runtime.EventsEmit(requestContext, name, data...) }
 }
 
 // shutdown é chamado pelo Wails ao fechar a janela: encerra a conexão e fecha o cache, mantendo a sessão salva.
-func (a *App) shutdown(context.Context) {
-	a.mu.Lock()
-	s := a.session
-	a.session = nil
-	a.mu.Unlock()
-	if s != nil {
-		a.endSession(s)
+func (app *App) shutdown(context.Context) {
+	app.mutex.Lock()
+	userSession := app.session
+	app.session = nil
+	app.mutex.Unlock()
+	if userSession != nil {
+		app.endSession(userSession)
 	}
 }
 
 // Register cadastra um novo usuário. Não faz login; a interface chama Login em seguida.
-func (a *App) Register(username, displayName, password string) (api.User, error) {
-	user, err := a.api.Register(a.context(), strings.TrimSpace(username), strings.TrimSpace(displayName), password)
-	if err != nil {
-		return api.User{}, friendly(err, map[int]string{
+func (app *App) Register(username, displayName, password string) (api.User, error) {
+	user, failure := app.apiClient.Register(app.context(), strings.TrimSpace(username), strings.TrimSpace(displayName), password)
+	if failure != nil {
+		return api.User{}, friendly(failure, map[int]string{
 			http.StatusConflict:   "Esse nome de usuário já está em uso. Escolha outro.",
 			http.StatusBadRequest: "Confira o nome de usuário, o nome de exibição (até 64 caracteres) e a senha (de 8 a 72 caracteres).",
 		})
@@ -120,161 +120,161 @@ func (a *App) Register(username, displayName, password string) (api.User, error)
 }
 
 // Login autentica, abre o cache local do usuário, salva a sessão e conecta o WebSocket.
-func (a *App) Login(username, password string) (api.User, error) {
-	resp, err := a.api.Login(a.context(), strings.TrimSpace(username), password)
-	if err != nil {
-		return api.User{}, friendly(err, map[int]string{
+func (app *App) Login(username, password string) (api.User, error) {
+	response, failure := app.apiClient.Login(app.context(), strings.TrimSpace(username), password)
+	if failure != nil {
+		return api.User{}, friendly(failure, map[int]string{
 			http.StatusUnauthorized: "Usuário ou senha incorretos.",
 		})
 	}
-	if err := a.startSession(resp.Token, resp.User, true); err != nil {
-		log.Printf("iniciar sessão: %v", err)
+	if failure := app.startSession(response.Token, response.User, true); failure != nil {
+		log.Printf("iniciar sessão: %v", failure)
 		return api.User{}, errors.New("Não foi possível abrir os dados locais do aplicativo.")
 	}
-	return resp.User, nil
+	return response.User, nil
 }
 
 // RestoreSession usa o token salvo do último usuário. Devolve nil se não houver sessão válida. Funciona sem rede:
 // o token só é descartado se estiver vencido ou se o servidor recusá-lo depois.
-func (a *App) RestoreSession() (*api.User, error) {
-	if s := a.current(); s != nil {
-		user := s.user
+func (app *App) RestoreSession() (*api.User, error) {
+	if userSession := app.current(); userSession != nil {
+		user := userSession.user
 		return &user, nil
 	}
-	dir, err := cache.Dir()
-	if err != nil {
+	directory, failure := cache.Directory()
+	if failure != nil {
 		return nil, nil
 	}
-	username, err := cache.LoadLastUser(dir)
-	if err != nil || username == "" {
+	username, failure := cache.LoadLastUser(directory)
+	if failure != nil || username == "" {
 		return nil, nil
 	}
-	c, err := cache.Open(cache.PathFor(dir, username))
-	if err != nil {
-		log.Printf("restaurar sessão: %v", err)
+	localCache, failure := cache.Open(cache.PathFor(directory, username))
+	if failure != nil {
+		log.Printf("restaurar sessão: %v", failure)
 		return nil, nil
 	}
-	token, user, ok, err := c.LoadSession(a.context())
-	c.Close()
-	if err != nil || !ok {
+	token, user, found, failure := localCache.LoadSession(app.context())
+	localCache.Close()
+	if failure != nil || !found {
 		return nil, nil
 	}
 	if tokenExpired(token, time.Now()) {
-		a.forgetSession(username)
+		app.forgetSession(username)
 		return nil, nil
 	}
-	if err := a.startSession(token, user, false); err != nil {
-		log.Printf("restaurar sessão: %v", err)
+	if failure := app.startSession(token, user, false); failure != nil {
+		log.Printf("restaurar sessão: %v", failure)
 		return nil, nil
 	}
 	return &user, nil
 }
 
 // Logout desconecta, apaga o token salvo e fecha o cache.
-func (a *App) Logout() {
-	a.mu.Lock()
-	s := a.session
-	a.session = nil
-	a.mu.Unlock()
-	if s == nil {
+func (app *App) Logout() {
+	app.mutex.Lock()
+	userSession := app.session
+	app.session = nil
+	app.mutex.Unlock()
+	if userSession == nil {
 		return
 	}
-	a.endSession(s)
-	a.forgetSession(s.user.Username)
+	app.endSession(userSession)
+	app.forgetSession(userSession.user.Username)
 }
 
 // CurrentUser devolve o usuário logado, ou nil.
-func (a *App) CurrentUser() *api.User {
-	s := a.current()
-	if s == nil {
+func (app *App) CurrentUser() *api.User {
+	userSession := app.current()
+	if userSession == nil {
 		return nil
 	}
-	user := s.user
+	user := userSession.user
 	return &user
 }
 
 // ConnectionState devolve connected, connecting ou disconnected.
-func (a *App) ConnectionState() string {
-	s := a.current()
-	if s == nil {
+func (app *App) ConnectionState() string {
+	userSession := app.current()
+	if userSession == nil {
 		return events.StateDisconnected
 	}
-	return s.ws.State()
+	return userSession.wsClient.State()
 }
 
 // ListConversations devolve as conversas do cache na hora e atualiza do servidor em segundo plano, emitindo
 // conversation:updated para cada conversa que mudou e conversation:removed para as que sumiram.
-func (a *App) ListConversations() ([]api.Conversation, error) {
-	s := a.current()
-	if s == nil {
+func (app *App) ListConversations() ([]api.Conversation, error) {
+	userSession := app.current()
+	if userSession == nil {
 		return nil, errNoSession
 	}
-	conversations, err := s.cache.ListConversations(s.ctx)
-	if err != nil {
-		log.Printf("listar conversas do cache: %v", err)
+	conversations, failure := userSession.cache.ListConversations(userSession.sessionContext)
+	if failure != nil {
+		log.Printf("listar conversas do cache: %v", failure)
 		return nil, errors.New("Não foi possível ler as conversas salvas.")
 	}
-	go a.refreshConversations(s, conversations)
+	go app.refreshConversations(userSession, conversations)
 	return nonNil(conversations), nil
 }
 
-func (a *App) refreshConversations(s *session, cached []api.Conversation) {
-	_, removed, err := a.fetchConversations(s)
-	if err != nil {
-		if errors.Is(err, errStaleConversations) && a.isCurrent(s) {
-			s.refreshMu.Lock()
-			if s.refreshRetryPending {
-				s.refreshMu.Unlock()
+func (app *App) refreshConversations(userSession *session, cached []api.Conversation) {
+	_, removed, failure := app.fetchConversations(userSession)
+	if failure != nil {
+		if errors.Is(failure, errStaleConversations) && app.isCurrent(userSession) {
+			userSession.refreshMutex.Lock()
+			if userSession.refreshRetryPending {
+				userSession.refreshMutex.Unlock()
 				return
 			}
-			s.refreshRetryPending = true
-			s.refreshMu.Unlock()
+			userSession.refreshRetryPending = true
+			userSession.refreshMutex.Unlock()
 			go func() {
 				clearPending := func() {
-					s.refreshMu.Lock()
-					s.refreshRetryPending = false
-					s.refreshMu.Unlock()
+					userSession.refreshMutex.Lock()
+					userSession.refreshRetryPending = false
+					userSession.refreshMutex.Unlock()
 				}
 				timer := time.NewTimer(200 * time.Millisecond)
 				defer timer.Stop()
 				select {
-				case <-s.ctx.Done():
+				case <-userSession.sessionContext.Done():
 					clearPending()
 					return
 				case <-timer.C:
 					clearPending()
-					if a.isCurrent(s) {
-						cached, err := s.cache.ListConversations(s.ctx)
-						if err == nil {
-							a.refreshConversations(s, cached)
+					if app.isCurrent(userSession) {
+						cached, failure := userSession.cache.ListConversations(userSession.sessionContext)
+						if failure == nil {
+							app.refreshConversations(userSession, cached)
 						}
 					}
 				}
 			}()
 			return
 		}
-		if !errors.Is(err, api.ErrNetwork) && s.ctx.Err() == nil {
-			log.Printf("atualizar conversas: %v", err)
+		if !errors.Is(failure, api.ErrNetwork) && userSession.sessionContext.Err() == nil {
+			log.Printf("atualizar conversas: %v", failure)
 		}
 		return
 	}
-	saved, err := s.cache.ListConversations(s.ctx)
-	if err != nil || !a.isCurrent(s) {
+	saved, failure := userSession.cache.ListConversations(userSession.sessionContext)
+	if failure != nil || !app.isCurrent(userSession) {
 		return
 	}
 	before := make(map[int64]string, len(cached))
-	for _, conv := range cached {
-		before[conv.ID] = fingerprint(conv)
+	for _, conversation := range cached {
+		before[conversation.ID] = fingerprint(conversation)
 	}
-	for _, conv := range saved {
-		if before[conv.ID] != fingerprint(conv) {
+	for _, conversation := range saved {
+		if before[conversation.ID] != fingerprint(conversation) {
 			// Outro evento pode ter mudado esta conversa depois da lista acima.
-			a.emitConversation(s, conv.ID)
+			app.emitConversation(userSession, conversation.ID)
 		}
 	}
-	for _, id := range removed {
-		if _, exists, err := s.cache.GetConversation(s.ctx, id); err == nil && !exists && a.isCurrent(s) {
-			a.emit(events.ConversationRemoved, events.ConversationRemovedPayload{ConversationID: id})
+	for _, conversationID := range removed {
+		if _, exists, failure := userSession.cache.GetConversation(userSession.sessionContext, conversationID); failure == nil && !exists && app.isCurrent(userSession) {
+			app.emit(events.ConversationRemoved, events.ConversationRemovedPayload{ConversationID: conversationID})
 		}
 	}
 }
@@ -284,19 +284,19 @@ var errStaleConversations = errors.New("a lista mudou durante a atualização")
 // fetchConversations repete a busca se um evento alterou o cache enquanto o
 // servidor preparava a resposta. Assim uma lista antiga não apaga uma conversa
 // recém-criada nem regride presença, não lidas ou membros.
-func (a *App) fetchConversations(s *session) ([]api.Conversation, []int64, error) {
+func (app *App) fetchConversations(userSession *session) ([]api.Conversation, []int64, error) {
 	for attempt := 0; attempt < 3; attempt++ {
-		revision := s.cache.Revision()
-		fresh, err := a.api.ListConversations(s.ctx)
-		if err != nil {
-			return nil, nil, err
+		revision := userSession.cache.Revision()
+		fresh, failure := app.apiClient.ListConversations(userSession.sessionContext)
+		if failure != nil {
+			return nil, nil, failure
 		}
-		if err := s.ctx.Err(); err != nil {
-			return nil, nil, err
+		if failure := userSession.sessionContext.Err(); failure != nil {
+			return nil, nil, failure
 		}
-		removed, applied, err := s.cache.ReplaceConversationsIfCurrent(s.ctx, fresh, revision)
-		if err != nil {
-			return nil, nil, err
+		removed, applied, failure := userSession.cache.ReplaceConversationsIfCurrent(userSession.sessionContext, fresh, revision)
+		if failure != nil {
+			return nil, nil, failure
 		}
 		if applied {
 			return fresh, removed, nil
@@ -308,44 +308,44 @@ func (a *App) fetchConversations(s *session) ([]api.Conversation, []int64, error
 // LoadMessages devolve uma página do histórico em ordem crescente, com sequência menor que before (0 = mais
 // recentes). Usa o cache quando ele tem a página completa; senão busca no servidor e guarda. Sem rede, devolve o
 // que houver no cache.
-func (a *App) LoadMessages(conversationID, before int64) ([]api.Message, error) {
-	s := a.current()
-	if s == nil {
+func (app *App) LoadMessages(conversationID, before int64) ([]api.Message, error) {
+	userSession := app.current()
+	if userSession == nil {
 		return nil, errNoSession
 	}
-	cached, err := s.cache.ListMessages(s.ctx, conversationID, before, pageSize)
-	if err != nil {
-		log.Printf("ler mensagens do cache: %v", err)
+	cached, failure := userSession.cache.ListMessages(userSession.sessionContext, conversationID, before, pageSize)
+	if failure != nil {
+		log.Printf("ler mensagens do cache: %v", failure)
 		return nil, errors.New("Não foi possível ler as mensagens salvas.")
 	}
 
 	upper := before
 	if upper == 0 {
-		conv, ok, err := s.cache.GetConversation(s.ctx, conversationID)
-		if err == nil && ok {
-			upper = conv.LastSequence + 1
+		conversation, found, failure := userSession.cache.GetConversation(userSession.sessionContext, conversationID)
+		if failure == nil && found {
+			upper = conversation.LastSequence + 1
 		}
 	}
 	if upper > 0 && pageComplete(cached, upper, pageSize) {
 		return nonNil(cached), nil
 	}
 
-	fresh, err := a.api.ListMessages(s.ctx, conversationID, before, pageSize)
-	if err != nil {
-		if errors.Is(err, api.ErrNetwork) {
+	fresh, failure := app.apiClient.ListMessages(userSession.sessionContext, conversationID, before, pageSize)
+	if failure != nil {
+		if errors.Is(failure, api.ErrNetwork) {
 			return nonNil(cached), nil
 		}
-		return nil, friendly(err, map[int]string{
+		return nil, friendly(failure, map[int]string{
 			http.StatusForbidden: "Você não participa mais desta conversa.",
 			http.StatusNotFound:  "Esta conversa não existe mais.",
 		})
 	}
-	if err := s.cache.SaveMessages(s.ctx, fresh); err != nil {
-		log.Printf("salvar mensagens: %v", err)
+	if failure := userSession.cache.SaveMessages(userSession.sessionContext, fresh); failure != nil {
+		log.Printf("salvar mensagens: %v", failure)
 		return nonNil(fresh), nil
 	}
-	messages, err := s.cache.ListMessages(s.ctx, conversationID, before, pageSize)
-	if err != nil {
+	messages, failure := userSession.cache.ListMessages(userSession.sessionContext, conversationID, before, pageSize)
+	if failure != nil {
 		return nonNil(fresh), nil
 	}
 	return nonNil(messages), nil
@@ -356,12 +356,12 @@ func (a *App) LoadMessages(conversationID, before int64) ([]api.Message, error) 
 func pageComplete(messages []api.Message, upper int64, limit int) bool {
 	expected := upper - 1
 	count := 0
-	for i := len(messages) - 1; i >= 0; i-- {
-		seq := messages[i].Sequence
-		if seq == 0 {
+	for index := len(messages) - 1; index >= 0; index-- {
+		sequence := messages[index].Sequence
+		if sequence == 0 {
 			continue // pendente, ainda sem sequência
 		}
-		if seq != expected {
+		if sequence != expected {
 			return false
 		}
 		expected--
@@ -371,53 +371,53 @@ func pageComplete(messages []api.Message, upper int64, limit int) bool {
 }
 
 // startSession abre o cache, guarda a sessão (se fresh) e inicia a conexão WebSocket.
-func (a *App) startSession(token string, user api.User, fresh bool) error {
-	dir, err := cache.Dir()
-	if err != nil {
-		return err
+func (app *App) startSession(token string, user api.User, fresh bool) error {
+	directory, failure := cache.Directory()
+	if failure != nil {
+		return failure
 	}
-	c, err := cache.Open(cache.PathFor(dir, user.Username))
-	if err != nil {
-		return err
+	localCache, failure := cache.Open(cache.PathFor(directory, user.Username))
+	if failure != nil {
+		return failure
 	}
 	if fresh {
-		if err := c.SaveSession(a.context(), token, user); err != nil {
-			c.Close()
-			return err
+		if failure := localCache.SaveSession(app.context(), token, user); failure != nil {
+			localCache.Close()
+			return failure
 		}
 	}
-	if err := cache.SaveLastUser(dir, user.Username); err != nil {
-		log.Printf("salvar último usuário: %v", err)
+	if failure := cache.SaveLastUser(directory, user.Username); failure != nil {
+		log.Printf("salvar último usuário: %v", failure)
 	}
 
-	a.api.SetToken(token)
-	ctx, cancel := context.WithCancel(a.context())
-	s := &session{user: user, cache: c, ctx: ctx, cancel: cancel, wsDone: make(chan struct{})}
-	s.ws = wsclient.New(a.wsURL, a.api.Token, wsclient.Options{})
-	s.ws.OnState = func(state string) {
-		if a.isCurrent(s) {
-			a.emit(events.ConnectionState, state)
+	app.apiClient.SetToken(token)
+	requestContext, cancel := context.WithCancel(app.context())
+	userSession := &session{user: user, cache: localCache, sessionContext: requestContext, cancel: cancel, wsDone: make(chan struct{})}
+	userSession.wsClient = wsclient.New(app.wsURL, app.apiClient.Token, wsclient.Options{})
+	userSession.wsClient.OnState = func(state string) {
+		if app.isCurrent(userSession) {
+			app.emit(events.ConnectionState, state)
 		}
 	}
-	s.queue = queue.New(c, func(msg api.Message) error { return sendMessage(s.ws, msg) }, queue.Options{})
+	userSession.queue = queue.New(localCache, func(message api.Message) error { return sendMessage(userSession.wsClient, message) }, queue.Options{})
 	// Primeiro pede o histórico perdido; a fila pendente é reenviada após sync.end.
-	s.ws.OnConnected = func() { a.startSync(s) }
+	userSession.wsClient.OnConnected = func() { app.startSync(userSession) }
 
-	a.mu.Lock()
-	old := a.session
-	a.session = s
-	a.mu.Unlock()
-	if old != nil {
-		a.endSession(old)
+	app.mutex.Lock()
+	previousSession := app.session
+	app.session = userSession
+	app.mutex.Unlock()
+	if previousSession != nil {
+		app.endSession(previousSession)
 	}
 
-	go a.consume(s)
-	go s.queue.Run(ctx)
+	go app.consume(userSession)
+	go userSession.queue.Run(requestContext)
 	go func() {
-		err := s.ws.Run(ctx)
-		close(s.wsDone)
-		if errors.Is(err, wsclient.ErrUnauthorized) {
-			a.expireSession(s)
+		failure := userSession.wsClient.Run(requestContext)
+		close(userSession.wsDone)
+		if errors.Is(failure, wsclient.ErrUnauthorized) {
+			app.expireSession(userSession)
 		}
 	}()
 	return nil
@@ -425,99 +425,99 @@ func (a *App) startSession(token string, user api.User, fresh bool) error {
 
 // SendMessage grava a mensagem como pendente, coloca na fila e envia se houver conexão. Devolve a mensagem na hora
 // (status pending) para a interface exibir; o ACK chega depois pelo evento message:updated.
-func (a *App) SendMessage(conversationID int64, body string) (api.Message, error) {
-	s := a.current()
-	if s == nil {
+func (app *App) SendMessage(conversationID int64, body string) (api.Message, error) {
+	userSession := app.current()
+	if userSession == nil {
 		return api.Message{}, errNoSession
 	}
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return api.Message{}, errors.New("Escreva uma mensagem antes de enviar.")
 	}
-	if n := len([]rune(body)); n > maxMessageChars {
-		return api.Message{}, fmt.Errorf("A mensagem tem %d caracteres; o limite é %d.", n, maxMessageChars)
+	if length := len([]rune(body)); length > maxMessageChars {
+		return api.Message{}, fmt.Errorf("A mensagem tem %d caracteres; o limite é %d.", length, maxMessageChars)
 	}
-	if _, ok, err := s.cache.GetConversation(s.ctx, conversationID); err != nil || !ok {
+	if _, found, failure := userSession.cache.GetConversation(userSession.sessionContext, conversationID); failure != nil || !found {
 		return api.Message{}, errors.New("Esta conversa não está mais disponível.")
 	}
-	msg := api.Message{
+	message := api.Message{
 		ConversationID: conversationID,
-		SenderID:       s.user.ID,
+		SenderID:       userSession.user.ID,
 		ClientID:       uuid.NewString(),
 		Body:           body,
 		CreatedAt:      time.Now().UTC(),
 		Status:         api.StatusPending,
 	}
-	if err := s.queue.Add(s.ctx, msg); err != nil {
-		log.Printf("enfileirar mensagem: %v", err)
+	if failure := userSession.queue.Add(userSession.sessionContext, message); failure != nil {
+		log.Printf("enfileirar mensagem: %v", failure)
 		return api.Message{}, errors.New("Não foi possível guardar a mensagem para envio.")
 	}
-	return msg, nil
+	return message, nil
 }
 
 // RetryMessage coloca de novo na fila uma mensagem que falhou, com o mesmo client_id.
-func (a *App) RetryMessage(clientID string) (api.Message, error) {
-	s := a.current()
-	if s == nil {
+func (app *App) RetryMessage(clientID string) (api.Message, error) {
+	userSession := app.current()
+	if userSession == nil {
 		return api.Message{}, errNoSession
 	}
-	msg, ok, err := s.cache.GetMessage(s.ctx, clientID)
-	if err != nil || !ok {
+	message, found, failure := userSession.cache.GetMessage(userSession.sessionContext, clientID)
+	if failure != nil || !found {
 		return api.Message{}, errors.New("Esta mensagem não existe mais.")
 	}
-	if msg.Status != api.StatusFailed {
-		return msg, nil
+	if message.Status != api.StatusFailed {
+		return message, nil
 	}
-	if err := s.queue.Add(s.ctx, msg); err != nil {
-		log.Printf("reenfileirar mensagem: %v", err)
+	if failure := userSession.queue.Add(userSession.sessionContext, message); failure != nil {
+		log.Printf("reenfileirar mensagem: %v", failure)
 		return api.Message{}, errors.New("Não foi possível guardar a mensagem para envio.")
 	}
-	msg.Status = api.StatusPending
-	return msg, nil
+	message.Status = api.StatusPending
+	return message, nil
 }
 
 // sendMessage monta o envelope message.send e o entrega ao WebSocket.
-func sendMessage(ws *wsclient.Client, msg api.Message) error {
-	env, err := wsclient.NewEnvelope("message.send", map[string]any{
-		"client_id":       msg.ClientID,
-		"conversation_id": msg.ConversationID,
-		"body":            msg.Body,
+func sendMessage(wsClient *wsclient.Client, message api.Message) error {
+	envelope, failure := wsclient.NewEnvelope("message.send", map[string]any{
+		"client_id":       message.ClientID,
+		"conversation_id": message.ConversationID,
+		"body":            message.Body,
 	})
-	if err != nil {
-		return err
+	if failure != nil {
+		return failure
 	}
-	return ws.Send(env)
+	return wsClient.Send(envelope)
 }
 
 // consume trata os envelopes recebidos pelo WebSocket.
-func (a *App) consume(s *session) {
+func (app *App) consume(userSession *session) {
 	for {
 		select {
-		case env := <-s.ws.Received():
-			switch env.Type {
+		case envelope := <-userSession.wsClient.Received():
+			switch envelope.Type {
 			case "message.ack":
-				a.handleAck(s, env.Data)
+				app.handleAck(userSession, envelope.Data)
 			case "message.new":
-				a.handleMessageNew(s, env.Data)
+				app.handleMessageNew(userSession, envelope.Data)
 			case "message.status":
-				a.handleMessageStatus(s, env.Data)
+				app.handleMessageStatus(userSession, envelope.Data)
 			case "presence":
-				a.handlePresence(s, env.Data)
+				app.handlePresence(userSession, envelope.Data)
 			case "conversation.updated":
-				a.handleConversationUpdated(s, env.Data)
+				app.handleConversationUpdated(userSession, envelope.Data)
 			case "sync.end":
-				a.finishSync(s)
+				app.finishSync(userSession)
 			case "error":
-				a.handleServerError(s, env.Data)
+				app.handleServerError(userSession, envelope.Data)
 			}
-		case <-s.ctx.Done():
+		case <-userSession.sessionContext.Done():
 			return
 		}
 	}
 }
 
 // handleAck tira a mensagem da fila, grava id, sequência e horário do servidor e avisa a interface.
-func (a *App) handleAck(s *session, data json.RawMessage) {
+func (app *App) handleAck(userSession *session, data json.RawMessage) {
 	var ack struct {
 		ClientID       string    `json:"client_id"`
 		ID             int64     `json:"id"`
@@ -525,24 +525,24 @@ func (a *App) handleAck(s *session, data json.RawMessage) {
 		Sequence       int64     `json:"sequence"`
 		CreatedAt      time.Time `json:"created_at"`
 	}
-	if err := json.Unmarshal(data, &ack); err != nil || ack.ClientID == "" {
+	if failure := json.Unmarshal(data, &ack); failure != nil || ack.ClientID == "" {
 		log.Printf("message.ack inválido: %s", data)
 		return
 	}
-	if err := s.queue.Ack(s.ctx, ack.ClientID); err != nil {
-		log.Printf("remover da fila: %v", err)
+	if failure := userSession.queue.Ack(userSession.sessionContext, ack.ClientID); failure != nil {
+		log.Printf("remover da fila: %v", failure)
 	}
-	msg, ok, err := s.cache.AckMessage(s.ctx, ack.ClientID, ack.ID, ack.Sequence, ack.CreatedAt)
-	if err != nil || !ok {
-		if err != nil {
-			log.Printf("gravar ACK: %v", err)
+	message, found, failure := userSession.cache.AckMessage(userSession.sessionContext, ack.ClientID, ack.ID, ack.Sequence, ack.CreatedAt)
+	if failure != nil || !found {
+		if failure != nil {
+			log.Printf("gravar ACK: %v", failure)
 		}
 		return
 	}
-	if a.isCurrent(s) {
-		a.emit(events.MessageUpdated, events.MessageUpdatedPayload{
-			ConversationID: msg.ConversationID, ClientID: msg.ClientID, ID: msg.ID, Sequence: msg.Sequence,
-			Status: msg.Status, CreatedAt: msg.CreatedAt,
+	if app.isCurrent(userSession) {
+		app.emit(events.MessageUpdated, events.MessageUpdatedPayload{
+			ConversationID: message.ConversationID, ClientID: message.ClientID, ID: message.ID, Sequence: message.Sequence,
+			Status: message.Status, CreatedAt: message.CreatedAt,
 		})
 	}
 }
@@ -550,13 +550,13 @@ func (a *App) handleAck(s *session, data json.RawMessage) {
 // handleServerError trata o envelope error. Com client_id, a mensagem foi recusada: se o problema é definitivo, ela
 // sai da fila e vira failed com o motivo em português; se é uma falha interna do servidor, continua na fila e é
 // reenviada pela verificação periódica (RetryDue).
-func (a *App) handleServerError(s *session, data json.RawMessage) {
+func (app *App) handleServerError(userSession *session, data json.RawMessage) {
 	var serverErr struct {
 		Code     string `json:"code"`
 		Message  string `json:"message"`
 		ClientID string `json:"client_id"`
 	}
-	if err := json.Unmarshal(data, &serverErr); err != nil {
+	if failure := json.Unmarshal(data, &serverErr); failure != nil {
 		log.Printf("error inválido: %s", data)
 		return
 	}
@@ -564,19 +564,19 @@ func (a *App) handleServerError(s *session, data json.RawMessage) {
 	if serverErr.ClientID == "" || serverErr.Code == "internal_error" {
 		return
 	}
-	if err := s.queue.Fail(s.ctx, serverErr.ClientID); err != nil {
-		log.Printf("remover da fila: %v", err)
+	if failure := userSession.queue.Fail(userSession.sessionContext, serverErr.ClientID); failure != nil {
+		log.Printf("remover da fila: %v", failure)
 	}
-	if err := s.cache.UpdateStatus(s.ctx, serverErr.ClientID, api.StatusFailed); err != nil {
-		log.Printf("marcar falha: %v", err)
+	if failure := userSession.cache.UpdateStatus(userSession.sessionContext, serverErr.ClientID, api.StatusFailed); failure != nil {
+		log.Printf("marcar falha: %v", failure)
 	}
-	msg, ok, err := s.cache.GetMessage(s.ctx, serverErr.ClientID)
-	if err != nil || !ok || !a.isCurrent(s) {
+	message, found, failure := userSession.cache.GetMessage(userSession.sessionContext, serverErr.ClientID)
+	if failure != nil || !found || !app.isCurrent(userSession) {
 		return
 	}
-	a.emit(events.MessageUpdated, events.MessageUpdatedPayload{
-		ConversationID: msg.ConversationID, ClientID: msg.ClientID, Status: api.StatusFailed,
-		CreatedAt: msg.CreatedAt, Error: sendErrorText(serverErr.Code),
+	app.emit(events.MessageUpdated, events.MessageUpdatedPayload{
+		ConversationID: message.ConversationID, ClientID: message.ClientID, Status: api.StatusFailed,
+		CreatedAt: message.CreatedAt, Error: sendErrorText(serverErr.Code),
 	})
 }
 
@@ -598,81 +598,81 @@ func sendErrorText(code string) string {
 }
 
 // endSession para a conexão e fecha o cache. Não apaga a sessão salva.
-func (a *App) endSession(s *session) {
-	s.cancel()
-	<-s.wsDone
-	s.cache.Close()
+func (app *App) endSession(userSession *session) {
+	userSession.cancel()
+	<-userSession.wsDone
+	userSession.cache.Close()
 }
 
 // forgetSession apaga o token salvo do usuário e o registro de último usuário.
-func (a *App) forgetSession(username string) {
-	a.api.SetToken("")
-	dir, err := cache.Dir()
-	if err != nil {
+func (app *App) forgetSession(username string) {
+	app.apiClient.SetToken("")
+	directory, failure := cache.Directory()
+	if failure != nil {
 		return
 	}
-	if c, err := cache.Open(cache.PathFor(dir, username)); err == nil {
-		c.ClearSession(context.Background())
-		c.Close()
+	if localCache, failure := cache.Open(cache.PathFor(directory, username)); failure == nil {
+		localCache.ClearSession(context.Background())
+		localCache.Close()
 	}
-	cache.ClearLastUser(dir)
+	cache.ClearLastUser(directory)
 }
 
 // expireSession é chamada quando o servidor recusa o token: encerra a sessão e avisa a interface. target indica a
 // sessão que recebeu a recusa; nil significa a sessão atual. Uma recusa de sessão antiga é ignorada.
-func (a *App) expireSession(target *session) {
-	a.mu.Lock()
-	s := a.session
-	if s == nil || s.ended || (target != nil && target != s) {
-		a.mu.Unlock()
+func (app *App) expireSession(target *session) {
+	app.mutex.Lock()
+	userSession := app.session
+	if userSession == nil || userSession.ended || (target != nil && target != userSession) {
+		app.mutex.Unlock()
 		return
 	}
-	s.ended = true
-	a.session = nil
-	a.mu.Unlock()
+	userSession.ended = true
+	app.session = nil
+	app.mutex.Unlock()
 
-	a.endSession(s)
-	a.forgetSession(s.user.Username)
-	a.emit(events.SessionExpired)
+	app.endSession(userSession)
+	app.forgetSession(userSession.user.Username)
+	app.emit(events.SessionExpired)
 }
 
-func (a *App) current() *session {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.session
+func (app *App) current() *session {
+	app.mutex.Lock()
+	defer app.mutex.Unlock()
+	return app.session
 }
 
-func (a *App) isCurrent(s *session) bool {
-	return a.current() == s
+func (app *App) isCurrent(userSession *session) bool {
+	return app.current() == userSession
 }
 
-func (a *App) context() context.Context {
-	if a.ctx == nil {
+func (app *App) context() context.Context {
+	if app.wailsContext == nil {
 		return context.Background()
 	}
-	return a.ctx
+	return app.wailsContext
 }
 
 var errNoSession = errors.New("Sua sessão terminou. Entre novamente.")
 
 // friendly traduz um erro da API para uma mensagem para o usuário. byStatus sobrepõe a mensagem de cada status.
-func friendly(err error, byStatus map[int]string) error {
-	if errors.Is(err, api.ErrNetwork) {
+func friendly(failure error, byStatus map[int]string) error {
+	if errors.Is(failure, api.ErrNetwork) {
 		return errors.New("Não foi possível falar com o servidor. Verifique sua conexão e tente novamente.")
 	}
-	var apiErr *api.APIError
-	if errors.As(err, &apiErr) {
-		if msg, ok := byStatus[apiErr.Status]; ok {
-			return errors.New(msg)
+	var apiError *api.APIError
+	if errors.As(failure, &apiError) {
+		if text, found := byStatus[apiError.Status]; found {
+			return errors.New(text)
 		}
-		if apiErr.Message != "" {
-			return errors.New(apiErr.Message)
+		if apiError.Message != "" {
+			return errors.New(apiError.Message)
 		}
-		if apiErr.Status >= 500 {
+		if apiError.Status >= 500 {
 			return errors.New("O servidor encontrou um problema. Tente novamente em instantes.")
 		}
 	}
-	log.Printf("erro inesperado: %v", err)
+	log.Printf("erro inesperado: %v", failure)
 	return errors.New("Algo deu errado. Tente novamente.")
 }
 
@@ -683,29 +683,29 @@ func tokenExpired(token string, now time.Time) bool {
 	if len(parts) != 3 {
 		return false
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
+	payload, failure := base64.RawURLEncoding.DecodeString(parts[1])
+	if failure != nil {
 		return false
 	}
 	var claims struct {
-		Exp int64 `json:"exp"`
+		ExpiresAt int64 `json:"exp"`
 	}
-	if json.Unmarshal(payload, &claims) != nil || claims.Exp == 0 {
+	if json.Unmarshal(payload, &claims) != nil || claims.ExpiresAt == 0 {
 		return false
 	}
-	return now.Unix() >= claims.Exp
+	return now.Unix() >= claims.ExpiresAt
 }
 
 // fingerprint resume os campos de uma conversa que a interface exibe, para detectar mudanças.
-func fingerprint(conv api.Conversation) string {
-	data, _ := json.Marshal(conv)
+func fingerprint(conversation api.Conversation) string {
+	data, _ := json.Marshal(conversation)
 	return fmt.Sprintf("%x", data)
 }
 
 // nonNil garante que a interface receba [] em vez de null.
-func nonNil[T any](items []T) []T {
+func nonNil[Item any](items []Item) []Item {
 	if items == nil {
-		return []T{}
+		return []Item{}
 	}
 	return items
 }

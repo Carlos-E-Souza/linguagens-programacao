@@ -8,158 +8,158 @@ import (
 	"github.com/Carlos-E-Souza/linguagens-programacao/front-end/internal/api"
 )
 
-func openWithSession(t *testing.T) *Cache {
-	t.Helper()
-	c, err := Open(filepath.Join(t.TempDir(), "cliente.db"))
-	if err != nil {
-		t.Fatal(err)
+func openWithSession(test *testing.T) *Cache {
+	test.Helper()
+	localCache, failure := Open(filepath.Join(test.TempDir(), "cliente.db"))
+	if failure != nil {
+		test.Fatal(failure)
 	}
-	t.Cleanup(func() { c.Close() })
-	if err := c.SaveSession(context.Background(), "token", api.User{ID: 1, Username: "ana"}); err != nil {
-		t.Fatal(err)
+	test.Cleanup(func() { localCache.Close() })
+	if failure := localCache.SaveSession(context.Background(), "token", api.User{ID: 1, Username: "ana"}); failure != nil {
+		test.Fatal(failure)
 	}
-	return c
+	return localCache
 }
 
-func statuses(t *testing.T, c *Cache, conversationID int64) map[int64]string {
-	t.Helper()
-	messages, err := c.ListMessages(context.Background(), conversationID, 0, 100)
-	if err != nil {
-		t.Fatal(err)
+func statuses(test *testing.T, localCache *Cache, conversationID int64) map[int64]string {
+	test.Helper()
+	messages, failure := localCache.ListMessages(context.Background(), conversationID, 0, 100)
+	if failure != nil {
+		test.Fatal(failure)
 	}
 	got := make(map[int64]string)
-	for _, m := range messages {
-		got[m.Sequence] = m.Status
+	for _, message := range messages {
+		got[message.Sequence] = message.Status
 	}
 	return got
 }
 
-func TestApplyReceiptInGroupWaitsForAllMembers(t *testing.T) {
-	ctx := context.Background()
-	c := openWithSession(t)
+func TestApplyReceiptInGroupWaitsForAllMembers(test *testing.T) {
+	requestContext := context.Background()
+	localCache := openWithSession(test)
 	group := api.Conversation{ID: 5, Type: api.ConversationGroup, Members: []api.Member{
 		{UserID: 1, Username: "ana"}, {UserID: 2, Username: "bruno"}, {UserID: 3, Username: "carla"},
 	}}
-	if err := c.SaveConversations(ctx, []api.Conversation{group}); err != nil {
-		t.Fatal(err)
+	if failure := localCache.SaveConversations(requestContext, []api.Conversation{group}); failure != nil {
+		test.Fatal(failure)
 	}
-	if err := c.SaveMessages(ctx, []api.Message{
+	if failure := localCache.SaveMessages(requestContext, []api.Message{
 		{ID: 1, ConversationID: 5, Sequence: 1, SenderID: 1, ClientID: "a"},
 		{ID: 2, ConversationID: 5, Sequence: 2, SenderID: 1, ClientID: "b"},
 		{ID: 3, ConversationID: 5, Sequence: 3, SenderID: 2, ClientID: "c"},
-	}); err != nil {
-		t.Fatal(err)
+	}); failure != nil {
+		test.Fatal(failure)
 	}
 
-	r, err := c.ApplyReceipt(ctx, 5, 2, 2, api.StatusRead)
-	if err != nil || r.Delivered != 0 || r.Read != 0 {
-		t.Fatalf("receipts = %+v, erro = %v", r, err)
+	receipts, failure := localCache.ApplyReceipt(requestContext, 5, 2, 2, api.StatusRead)
+	if failure != nil || receipts.Delivered != 0 || receipts.Read != 0 {
+		test.Fatalf("receipts = %+v, erro = %v", receipts, failure)
 	}
-	if got := statuses(t, c, 5); got[1] != api.StatusSent || got[2] != api.StatusSent {
-		t.Fatalf("status antes de todos confirmarem = %v", got)
+	if got := statuses(test, localCache, 5); got[1] != api.StatusSent || got[2] != api.StatusSent {
+		test.Fatalf("status antes de todos confirmarem = %v", got)
 	}
 
-	r, err = c.ApplyReceipt(ctx, 5, 3, 1, api.StatusDelivered)
-	if err != nil || r.Delivered != 1 || r.Read != 0 {
-		t.Fatalf("receipts = %+v, erro = %v", r, err)
+	receipts, failure = localCache.ApplyReceipt(requestContext, 5, 3, 1, api.StatusDelivered)
+	if failure != nil || receipts.Delivered != 1 || receipts.Read != 0 {
+		test.Fatalf("receipts = %+v, erro = %v", receipts, failure)
 	}
-	r, err = c.ApplyReceipt(ctx, 5, 3, 2, api.StatusRead)
-	if err != nil || r.Delivered != 2 || r.Read != 2 {
-		t.Fatalf("receipts = %+v, erro = %v", r, err)
+	receipts, failure = localCache.ApplyReceipt(requestContext, 5, 3, 2, api.StatusRead)
+	if failure != nil || receipts.Delivered != 2 || receipts.Read != 2 {
+		test.Fatalf("receipts = %+v, erro = %v", receipts, failure)
 	}
-	got := statuses(t, c, 5)
+	got := statuses(test, localCache, 5)
 	if got[1] != api.StatusRead || got[2] != api.StatusRead || got[3] != api.StatusSent {
-		t.Fatalf("status = %v", got)
+		test.Fatalf("status = %v", got)
 	}
 
 	// Uma confirmação atrasada não faz a posição voltar.
-	if r, err = c.ApplyReceipt(ctx, 5, 3, 1, api.StatusDelivered); err != nil || r.Read != 2 {
-		t.Fatalf("receipts = %+v, erro = %v", r, err)
+	if receipts, failure = localCache.ApplyReceipt(requestContext, 5, 3, 1, api.StatusDelivered); failure != nil || receipts.Read != 2 {
+		test.Fatalf("receipts = %+v, erro = %v", receipts, failure)
 	}
 }
 
-func TestHistoryGetsStatusFromMemberPositions(t *testing.T) {
-	ctx := context.Background()
-	c := openWithSession(t)
-	conv := api.Conversation{ID: 7, Type: api.ConversationDirect, Members: []api.Member{
+func TestHistoryGetsStatusFromMemberPositions(test *testing.T) {
+	requestContext := context.Background()
+	localCache := openWithSession(test)
+	conversation := api.Conversation{ID: 7, Type: api.ConversationDirect, Members: []api.Member{
 		{UserID: 1}, {UserID: 2, LastDelivered: 2, LastRead: 1},
 	}}
-	if err := c.SaveConversations(ctx, []api.Conversation{conv}); err != nil {
-		t.Fatal(err)
+	if failure := localCache.SaveConversations(requestContext, []api.Conversation{conversation}); failure != nil {
+		test.Fatal(failure)
 	}
-	if err := c.SaveMessages(ctx, []api.Message{
+	if failure := localCache.SaveMessages(requestContext, []api.Message{
 		{ID: 1, ConversationID: 7, Sequence: 1, SenderID: 1, ClientID: "a"},
 		{ID: 2, ConversationID: 7, Sequence: 2, SenderID: 1, ClientID: "b"},
 		{ID: 3, ConversationID: 7, Sequence: 3, SenderID: 1, ClientID: "c"},
-	}); err != nil {
-		t.Fatal(err)
+	}); failure != nil {
+		test.Fatal(failure)
 	}
-	got := statuses(t, c, 7)
+	got := statuses(test, localCache, 7)
 	if got[1] != api.StatusRead || got[2] != api.StatusDelivered || got[3] != api.StatusSent {
-		t.Fatalf("status = %v", got)
+		test.Fatalf("status = %v", got)
 	}
 }
 
-func TestMarkReadRecountsUnread(t *testing.T) {
-	ctx := context.Background()
-	c := openWithSession(t)
-	conv := api.Conversation{ID: 9, Type: api.ConversationDirect, UnreadCount: 3,
+func TestMarkReadRecountsUnread(test *testing.T) {
+	requestContext := context.Background()
+	localCache := openWithSession(test)
+	conversation := api.Conversation{ID: 9, Type: api.ConversationDirect, UnreadCount: 3,
 		Members: []api.Member{{UserID: 1}, {UserID: 2}}}
-	if err := c.SaveConversations(ctx, []api.Conversation{conv}); err != nil {
-		t.Fatal(err)
+	if failure := localCache.SaveConversations(requestContext, []api.Conversation{conversation}); failure != nil {
+		test.Fatal(failure)
 	}
-	if err := c.SaveMessages(ctx, []api.Message{
+	if failure := localCache.SaveMessages(requestContext, []api.Message{
 		{ID: 1, ConversationID: 9, Sequence: 1, SenderID: 2, ClientID: "a"},
 		{ID: 2, ConversationID: 9, Sequence: 2, SenderID: 1, ClientID: "b"},
 		{ID: 3, ConversationID: 9, Sequence: 3, SenderID: 2, ClientID: "c"},
-	}); err != nil {
-		t.Fatal(err)
+	}); failure != nil {
+		test.Fatal(failure)
 	}
-	if err := c.MarkRead(ctx, 9, 1, 2); err != nil {
-		t.Fatal(err)
+	if failure := localCache.MarkRead(requestContext, 9, 1, 2); failure != nil {
+		test.Fatal(failure)
 	}
-	saved, _, _ := c.GetConversation(ctx, 9)
+	saved, _, _ := localCache.GetConversation(requestContext, 9)
 	if saved.UnreadCount != 1 {
-		t.Fatalf("não lidas = %d, quero 1", saved.UnreadCount)
+		test.Fatalf("não lidas = %d, quero 1", saved.UnreadCount)
 	}
 	// A 4 é nova e de outro membro; a 3 repetida não conta de novo.
-	fresh, err := c.SaveReceived(ctx, []api.Message{
+	fresh, failure := localCache.SaveReceived(requestContext, []api.Message{
 		{ID: 3, ConversationID: 9, Sequence: 3, SenderID: 2, ClientID: "c"},
 		{ID: 4, ConversationID: 9, Sequence: 4, SenderID: 2, ClientID: "d"},
 	}, 1)
-	if err != nil || fresh != 1 {
-		t.Fatalf("novas = %d, erro = %v", fresh, err)
+	if failure != nil || fresh != 1 {
+		test.Fatalf("novas = %d, erro = %v", fresh, failure)
 	}
-	saved, _, _ = c.GetConversation(ctx, 9)
+	saved, _, _ = localCache.GetConversation(requestContext, 9)
 	if saved.UnreadCount != 2 {
-		t.Fatalf("não lidas = %d, quero 2", saved.UnreadCount)
+		test.Fatalf("não lidas = %d, quero 2", saved.UnreadCount)
 	}
-	if err := c.MarkRead(ctx, 9, 1, 4); err != nil {
-		t.Fatal(err)
+	if failure := localCache.MarkRead(requestContext, 9, 1, 4); failure != nil {
+		test.Fatal(failure)
 	}
-	saved, _, _ = c.GetConversation(ctx, 9)
+	saved, _, _ = localCache.GetConversation(requestContext, 9)
 	if saved.UnreadCount != 0 {
-		t.Fatalf("não lidas = %d, quero 0", saved.UnreadCount)
+		test.Fatalf("não lidas = %d, quero 0", saved.UnreadCount)
 	}
 }
 
-func TestSetPresenceUpdatesEveryConversation(t *testing.T) {
-	ctx := context.Background()
-	c := openWithSession(t)
-	if err := c.SaveConversations(ctx, []api.Conversation{
+func TestSetPresenceUpdatesEveryConversation(test *testing.T) {
+	requestContext := context.Background()
+	localCache := openWithSession(test)
+	if failure := localCache.SaveConversations(requestContext, []api.Conversation{
 		{ID: 1, Type: api.ConversationDirect, Members: []api.Member{{UserID: 1}, {UserID: 2}}},
 		{ID: 2, Type: api.ConversationGroup, Members: []api.Member{{UserID: 1}, {UserID: 2}, {UserID: 3}}},
-	}); err != nil {
-		t.Fatal(err)
+	}); failure != nil {
+		test.Fatal(failure)
 	}
-	if err := c.SetPresence(ctx, 2, true); err != nil {
-		t.Fatal(err)
+	if failure := localCache.SetPresence(requestContext, 2, true); failure != nil {
+		test.Fatal(failure)
 	}
-	conversations, _ := c.ListConversations(ctx)
-	for _, conv := range conversations {
-		for _, m := range conv.Members {
-			if m.Online != (m.UserID == 2) {
-				t.Fatalf("conversa %d membro %d online = %v", conv.ID, m.UserID, m.Online)
+	conversations, _ := localCache.ListConversations(requestContext)
+	for _, conversation := range conversations {
+		for _, member := range conversation.Members {
+			if member.Online != (member.UserID == 2) {
+				test.Fatalf("conversa %d membro %d online = %v", conversation.ID, member.UserID, member.Online)
 			}
 		}
 	}

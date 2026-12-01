@@ -19,7 +19,7 @@ import (
 // informa um estado online fixo, para que os handlers sejam testados sem
 // um hub real nem um socket real.
 type stubHub struct {
-	mu            sync.Mutex
+	mutex         sync.Mutex
 	notifications []hub.Notification
 	online        map[int64]bool
 }
@@ -28,136 +28,136 @@ func newStubHub() *stubHub {
 	return &stubHub{online: make(map[int64]bool)}
 }
 
-func (s *stubHub) Notify(ctx context.Context, n hub.Notification) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.notifications = append(s.notifications, n)
+func (stub *stubHub) Notify(requestContext context.Context, notification hub.Notification) {
+	stub.mutex.Lock()
+	defer stub.mutex.Unlock()
+	stub.notifications = append(stub.notifications, notification)
 }
 
-func (s *stubHub) Notifications() []hub.Notification {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (stub *stubHub) Notifications() []hub.Notification {
+	stub.mutex.Lock()
+	defer stub.mutex.Unlock()
 
-	out := make([]hub.Notification, len(s.notifications))
-	copy(out, s.notifications)
-	return out
+	notifications := make([]hub.Notification, len(stub.notifications))
+	copy(notifications, stub.notifications)
+	return notifications
 }
 
-func (s *stubHub) IsOnline(userID int64) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.online[userID]
+func (stub *stubHub) IsOnline(userID int64) bool {
+	stub.mutex.Lock()
+	defer stub.mutex.Unlock()
+	return stub.online[userID]
 }
 
-func (s *stubHub) SetOnline(userID int64, online bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.online[userID] = online
+func (stub *stubHub) SetOnline(userID int64, online bool) {
+	stub.mutex.Lock()
+	defer stub.mutex.Unlock()
+	stub.online[userID] = online
 }
 
 // Os métodos restantes satisfazem RealtimeHub mas não são usados aqui:
 // estes testes exercitam só o lado REST.
-func (s *stubHub) NewClient(userID int64, conn *websocket.Conn) *hub.Client { return nil }
-func (s *stubHub) Register(client *hub.Client)                              {}
-func (s *stubHub) Unregister(client *hub.Client)                            {}
-func (s *stubHub) Submit(ctx context.Context, client *hub.Client, env ws.Envelope, rawSize int) error {
+func (stub *stubHub) NewClient(userID int64, connection *websocket.Conn) *hub.Client { return nil }
+func (stub *stubHub) Register(client *hub.Client)                                    {}
+func (stub *stubHub) Unregister(client *hub.Client)                                  {}
+func (stub *stubHub) Submit(requestContext context.Context, client *hub.Client, envelope ws.Envelope, rawSize int) error {
 	return nil
 }
 
 // TestCreateGroupNotifiesHub confere que a camada REST avisa o hub sobre
 // uma nova conversa, o que faz os clientes conectados se atualizarem.
-func TestCreateGroupNotifiesHub(t *testing.T) {
-	f := newFixture(t)
+func TestCreateGroupNotifiesHub(test *testing.T) {
+	fixture := newFixture(test)
 	hubStub := newStubHub()
-	f.server.SetHub(hubStub)
+	fixture.server.SetHub(hubStub)
 
-	f.register("alice")
-	bob := f.register("bob")
-	token := f.login("alice")
+	fixture.register("alice")
+	bob := fixture.register("bob")
+	token := fixture.login("alice")
 
-	rec := f.do(http.MethodPost, "/api/conversations", token, createConversationRequest{
+	recorder := fixture.do(http.MethodPost, "/api/conversations", token, createConversationRequest{
 		Type: models.ConversationGroup, Name: "team", Members: []int64{bob.ID},
 	})
-	if got, want := rec.Code, http.StatusCreated; got != want {
-		t.Fatalf("status: got %d, want %d (%s)", got, want, rec.Body)
+	if got, want := recorder.Code, http.StatusCreated; got != want {
+		test.Fatalf("status: got %d, want %d (%s)", got, want, recorder.Body)
 	}
 
 	notifications := hubStub.Notifications()
 	if got, want := len(notifications), 1; got != want {
-		t.Fatalf("notifications: got %d, want %d", got, want)
+		test.Fatalf("notifications: got %d, want %d", got, want)
 	}
 	if got, want := notifications[0].Type, hub.NotifyConversationUpdated; got != want {
-		t.Errorf("notification type: got %q, want %q", got, want)
+		test.Errorf("notification type: got %q, want %q", got, want)
 	}
 	if notifications[0].ConversationID == 0 {
-		t.Error("notification has no conversation id")
+		test.Error("notification has no conversation id")
 	}
 }
 
 // TestRemoveMemberNotifiesHub cobre a outra mudança de participação.
-func TestRemoveMemberNotifiesHub(t *testing.T) {
-	f := newFixture(t)
+func TestRemoveMemberNotifiesHub(test *testing.T) {
+	fixture := newFixture(test)
 	hubStub := newStubHub()
-	f.server.SetHub(hubStub)
+	fixture.server.SetHub(hubStub)
 
-	f.register("alice")
-	bob := f.register("bob")
-	token := f.login("alice")
+	fixture.register("alice")
+	bob := fixture.register("bob")
+	token := fixture.login("alice")
 
-	rec := f.do(http.MethodPost, "/api/conversations", token, createConversationRequest{
+	recorder := fixture.do(http.MethodPost, "/api/conversations", token, createConversationRequest{
 		Type: models.ConversationGroup, Name: "team", Members: []int64{bob.ID},
 	})
-	var conv models.Conversation
-	_ = json.Unmarshal(rec.Body.Bytes(), &conv)
+	var conversation models.Conversation
+	_ = json.Unmarshal(recorder.Body.Bytes(), &conversation)
 
 	before := len(hubStub.Notifications())
 
-	rec = f.do(http.MethodDelete,
-		"/api/conversations/"+itoa(conv.ID)+"/members/"+itoa(bob.ID), token, nil)
-	if got, want := rec.Code, http.StatusOK; got != want {
-		t.Fatalf("status: got %d, want %d (%s)", got, want, rec.Body)
+	recorder = fixture.do(http.MethodDelete,
+		"/api/conversations/"+itoa(conversation.ID)+"/members/"+itoa(bob.ID), token, nil)
+	if got, want := recorder.Code, http.StatusOK; got != want {
+		test.Fatalf("status: got %d, want %d (%s)", got, want, recorder.Body)
 	}
 
 	if got, want := len(hubStub.Notifications()), before+1; got != want {
-		t.Errorf("notifications after removal: got %d, want %d", got, want)
+		test.Errorf("notifications after removal: got %d, want %d", got, want)
 	}
 }
 
 // TestPresenceReflectedInSearch confere que o indicador online chega ao cliente.
-func TestPresenceReflectedInSearch(t *testing.T) {
-	f := newFixture(t)
+func TestPresenceReflectedInSearch(test *testing.T) {
+	fixture := newFixture(test)
 	hubStub := newStubHub()
-	f.server.SetHub(hubStub)
+	fixture.server.SetHub(hubStub)
 
-	f.register("alice")
-	bob := f.register("bob")
-	token := f.login("alice")
+	fixture.register("alice")
+	bob := fixture.register("bob")
+	token := fixture.login("alice")
 
 	hubStub.SetOnline(bob.ID, true)
 
-	rec := f.do(http.MethodGet, "/api/users?search=bob", token, nil)
-	if got, want := rec.Code, http.StatusOK; got != want {
-		t.Fatalf("status: got %d, want %d", got, want)
+	recorder := fixture.do(http.MethodGet, "/api/users?search=bob", token, nil)
+	if got, want := recorder.Code, http.StatusOK; got != want {
+		test.Fatalf("status: got %d, want %d", got, want)
 	}
 
 	var results []userResult
-	if err := json.Unmarshal(rec.Body.Bytes(), &results); err != nil {
-		t.Fatalf("decode results: %v", err)
+	if failure := json.Unmarshal(recorder.Body.Bytes(), &results); failure != nil {
+		test.Fatalf("decode results: %v", failure)
 	}
 	if got, want := len(results), 1; got != want {
-		t.Fatalf("result count: got %d, want %d", got, want)
+		test.Fatalf("result count: got %d, want %d", got, want)
 	}
 	if !results[0].Online {
-		t.Error("expected the user to be reported online")
+		test.Error("expected the user to be reported online")
 	}
 }
 
 // TestWebSocketRequiresToken cobre a autenticação do handshake: um upgrade
 // sem autenticação precisa ser recusado antes de a conexão ser
 // estabelecida.
-func TestWebSocketRequiresToken(t *testing.T) {
-	f := newFixture(t)
-	f.server.SetHub(newStubHub())
+func TestWebSocketRequiresToken(test *testing.T) {
+	fixture := newFixture(test)
+	fixture.server.SetHub(newStubHub())
 
 	cases := []struct {
 		name   string
@@ -168,18 +168,18 @@ func TestWebSocketRequiresToken(t *testing.T) {
 		{"invalid token", "Bearer not-a-real-token"},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/ws", nil)
-			if tc.header != "" {
-				req.Header.Set("Authorization", tc.header)
+	for _, testCase := range cases {
+		test.Run(testCase.name, func(test *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/ws", nil)
+			if testCase.header != "" {
+				request.Header.Set("Authorization", testCase.header)
 			}
 
-			rec := httptest.NewRecorder()
-			f.handler.ServeHTTP(rec, req)
+			recorder := httptest.NewRecorder()
+			fixture.handler.ServeHTTP(recorder, request)
 
-			if got, want := rec.Code, http.StatusUnauthorized; got != want {
-				t.Errorf("status: got %d, want %d", got, want)
+			if got, want := recorder.Code, http.StatusUnauthorized; got != want {
+				test.Errorf("status: got %d, want %d", got, want)
 			}
 		})
 	}
@@ -187,47 +187,47 @@ func TestWebSocketRequiresToken(t *testing.T) {
 
 // TestWebSocketUnavailableWithoutHub documenta o caminho do 503, que é o
 // que uma instalação mal configurada veria em vez de um panic.
-func TestWebSocketUnavailableWithoutHub(t *testing.T) {
-	f := newFixture(t)
+func TestWebSocketUnavailableWithoutHub(test *testing.T) {
+	fixture := newFixture(test)
 
-	req := httptest.NewRequest(http.MethodGet, "/ws", nil)
-	req.Header.Set("Authorization", "Bearer "+f.login(f.register("alice").Username))
+	request := httptest.NewRequest(http.MethodGet, "/ws", nil)
+	request.Header.Set("Authorization", "Bearer "+fixture.login(fixture.register("alice").Username))
 
-	rec := httptest.NewRecorder()
-	f.handler.ServeHTTP(rec, req)
+	recorder := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(recorder, request)
 
-	if got, want := rec.Code, http.StatusServiceUnavailable; got != want {
-		t.Errorf("status: got %d, want %d (%s)", got, want, rec.Body)
+	if got, want := recorder.Code, http.StatusServiceUnavailable; got != want {
+		test.Errorf("status: got %d, want %d (%s)", got, want, recorder.Body)
 	}
 }
 
 // TestRemoveMemberNotifiesTheRemovedUser confere que o usuário removido é
 // indicado na notificação: ele não é mais membro, então de outro modo o
 // hub não lhe enviaria a atualização.
-func TestRemoveMemberNotifiesTheRemovedUser(t *testing.T) {
-	f := newFixture(t)
+func TestRemoveMemberNotifiesTheRemovedUser(test *testing.T) {
+	fixture := newFixture(test)
 	hubStub := newStubHub()
-	f.server.SetHub(hubStub)
+	fixture.server.SetHub(hubStub)
 
-	f.register("alice")
-	bob := f.register("bob")
-	token := f.login("alice")
+	fixture.register("alice")
+	bob := fixture.register("bob")
+	token := fixture.login("alice")
 
-	rec := f.do(http.MethodPost, "/api/conversations", token, createConversationRequest{
+	recorder := fixture.do(http.MethodPost, "/api/conversations", token, createConversationRequest{
 		Type: models.ConversationGroup, Name: "team", Members: []int64{bob.ID},
 	})
-	var conv models.Conversation
-	_ = json.Unmarshal(rec.Body.Bytes(), &conv)
+	var conversation models.Conversation
+	_ = json.Unmarshal(recorder.Body.Bytes(), &conversation)
 
-	rec = f.do(http.MethodDelete,
-		"/api/conversations/"+itoa(conv.ID)+"/members/"+itoa(bob.ID), token, nil)
-	if got, want := rec.Code, http.StatusOK; got != want {
-		t.Fatalf("status: got %d, want %d (%s)", got, want, rec.Body)
+	recorder = fixture.do(http.MethodDelete,
+		"/api/conversations/"+itoa(conversation.ID)+"/members/"+itoa(bob.ID), token, nil)
+	if got, want := recorder.Code, http.StatusOK; got != want {
+		test.Fatalf("status: got %d, want %d (%s)", got, want, recorder.Body)
 	}
 
 	notes := hubStub.Notifications()
 	last := notes[len(notes)-1]
 	if len(last.UserIDs) != 1 || last.UserIDs[0] != bob.ID {
-		t.Errorf("notification extra recipients: got %v, want [%d]", last.UserIDs, bob.ID)
+		test.Errorf("notification extra recipients: got %v, want [%d]", last.UserIDs, bob.ID)
 	}
 }

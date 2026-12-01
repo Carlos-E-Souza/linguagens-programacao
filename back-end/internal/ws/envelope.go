@@ -23,14 +23,14 @@ const (
 
 // Tipos de mensagem do servidor para o cliente.
 const (
-	TypeMessageAck      = "message.ack"
-	TypeMessageNew      = "message.new"
-	TypeMessageStatus   = "message.status"
-	TypePresence        = "presence"
-	TypeConversationUpd = "conversation.updated"
-	TypeSyncEnd         = "sync.end"
-	TypeError           = "error"
-	TypeServerShutdown  = "server.shutdown"
+	TypeMessageAck          = "message.ack"
+	TypeMessageNew          = "message.new"
+	TypeMessageStatus       = "message.status"
+	TypePresence            = "presence"
+	TypeConversationUpdated = "conversation.updated"
+	TypeSyncEnd             = "sync.end"
+	TypeError               = "error"
+	TypeServerShutdown      = "server.shutdown"
 )
 
 // Envelope envolve todo frame. Data guarda JSON bruto para que um frame só
@@ -42,17 +42,17 @@ type Envelope struct {
 }
 
 // NewEnvelope serializa um payload num envelope pronto para envio.
-func NewEnvelope(msgType string, payload any) (Envelope, error) {
+func NewEnvelope(messageType string, payload any) (Envelope, error) {
 	if payload == nil {
-		return Envelope{Type: msgType}, nil
+		return Envelope{Type: messageType}, nil
 	}
 
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return Envelope{}, fmt.Errorf("marshal %s payload: %w", msgType, err)
+	encoded, failure := json.Marshal(payload)
+	if failure != nil {
+		return Envelope{}, fmt.Errorf("marshal %s payload: %w", messageType, failure)
 	}
 
-	return Envelope{Type: msgType, Data: raw}, nil
+	return Envelope{Type: messageType, Data: encoded}, nil
 }
 
 // SendPayload é o que o cliente envia para publicar uma mensagem.

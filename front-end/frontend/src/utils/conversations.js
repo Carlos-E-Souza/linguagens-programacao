@@ -1,21 +1,21 @@
 // Regras de apresentação de conversas e usuários, compartilhadas pelos componentes.
 
 /** O outro participante de uma conversa individual. */
-export function otherMember(conversation, me) {
-  return conversation.members?.find((m) => m.user_id !== me?.id) ?? null;
+export function otherMember(conversation, currentUser) {
+  return conversation.members?.find((member) => member.user_id !== currentUser?.id) ?? null;
 }
 
 /** Nome exibido da conversa: nome do grupo ou do outro usuário. */
-export function conversationTitle(conversation, me) {
+export function conversationTitle(conversation, currentUser) {
   if (conversation.type === 'group') return conversation.name || 'Grupo sem nome';
-  const other = otherMember(conversation, me);
+  const other = otherMember(conversation, currentUser);
   return other?.display_name || other?.username || 'Conversa';
 }
 
 /** Nome de quem enviou a mensagem, a partir dos membros da conversa. */
-export function senderName(conversation, senderId, me) {
-  if (senderId === me?.id) return 'Você';
-  const member = conversation?.members?.find((m) => m.user_id === senderId);
+export function senderName(conversation, senderId, currentUser) {
+  if (senderId === currentUser?.id) return 'Você';
+  const member = conversation?.members?.find((participant) => participant.user_id === senderId);
   return member?.display_name || member?.username || 'Ex-membro';
 }
 
@@ -29,8 +29,8 @@ export function initials(name) {
 }
 
 /** Matiz estável (0–359) para a cor do avatar, derivado do id. */
-export function avatarHue(id) {
-  return (Number(id) * 137) % 360;
+export function avatarHue(ownerId) {
+  return (Number(ownerId) * 137) % 360;
 }
 
 /** Data da última atividade, usada para ordenar a lista. */
@@ -40,16 +40,16 @@ export function lastActivity(conversation) {
 
 /** Ordena da atividade mais recente para a mais antiga. */
 export function sortConversations(conversations) {
-  return [...conversations].sort((a, b) => {
-    const diff = new Date(lastActivity(b)) - new Date(lastActivity(a));
-    return diff || b.id - a.id;
+  return [...conversations].sort((left, right) => {
+    const diff = new Date(lastActivity(right)) - new Date(lastActivity(left));
+    return diff || right.id - left.id;
   });
 }
 
 /** Subtítulo do cabeçalho: presença na individual, membros no grupo. */
-export function conversationSubtitle(conversation, me) {
+export function conversationSubtitle(conversation, currentUser) {
   if (conversation.type === 'group') {
-    const names = (conversation.members ?? []).map((m) => (m.user_id === me?.id ? 'você' : m.display_name));
+    const names = (conversation.members ?? []).map((member) => (member.user_id === currentUser?.id ? 'você' : member.display_name));
     const count = names.length;
     if (count === 0) return 'Grupo';
     const shown = names.slice(0, 4);
@@ -57,7 +57,7 @@ export function conversationSubtitle(conversation, me) {
     const list = rest > 0 ? `${shown.join(', ')} e mais ${rest}` : joinNames(shown);
     return `${count} ${count === 1 ? 'membro' : 'membros'}: ${list}`;
   }
-  return otherMember(conversation, me)?.online ? 'Online' : 'Offline';
+  return otherMember(conversation, currentUser)?.online ? 'Online' : 'Offline';
 }
 
 function joinNames(names) {
@@ -88,8 +88,8 @@ export function mergeMessage(current, incoming) {
 
 /** Junta duas listas de mensagens sem duplicatas, ordenadas por sequência; pendentes (sem sequência) ficam no fim. */
 export function mergeMessages(current, incoming) {
-  const byKey = new Map(current.map((m) => [messageKey(m), m]));
+  const byKey = new Map(current.map((message) => [messageKey(message), message]));
   for (const message of incoming) byKey.set(messageKey(message), mergeMessage(byKey.get(messageKey(message)), message));
-  const order = (m) => m.sequence || Number.MAX_SAFE_INTEGER;
-  return [...byKey.values()].sort((a, b) => order(a) - order(b));
+  const order = (message) => message.sequence || Number.MAX_SAFE_INTEGER;
+  return [...byKey.values()].sort((left, right) => order(left) - order(right));
 }

@@ -1,4 +1,4 @@
-import { h, setText } from '../utils/dom.js';
+import { buildElement, setText } from '../utils/dom.js';
 import { icon } from '../utils/icons.js';
 
 let nextId = 0;
@@ -11,29 +11,29 @@ let nextId = 0;
  */
 export function createModal(props) {
   const titleId = `modal-title-${++nextId}`;
-  const title = h('h2', { class: 'modal__title', id: titleId });
-  const closeButton = h(
+  const title = buildElement('h2', { class: 'modal__title', id: titleId });
+  const closeButton = buildElement(
     'button',
     { class: 'button button--icon', type: 'button', 'aria-label': 'Fechar', title: 'Fechar (Esc)', on: { click: close } },
     icon('close'),
   );
-  const card = h(
+  const card = buildElement(
     'div',
     { class: 'modal__card' },
-    h('header', { class: 'modal__header' }, title, closeButton),
-    h('div', { class: 'modal__body' }, props.body),
-    props.footer ? h('footer', { class: 'modal__footer' }, props.footer) : null,
+    buildElement('header', { class: 'modal__header' }, title, closeButton),
+    buildElement('div', { class: 'modal__body' }, props.body),
+    props.footer ? buildElement('footer', { class: 'modal__footer' }, props.footer) : null,
   );
-  const el = h('dialog', { class: 'modal', 'aria-labelledby': titleId }, card);
+  const element = buildElement('dialog', { class: 'modal', 'aria-labelledby': titleId }, card);
   let closed = false;
 
   // Esc dispara "cancel": o fechamento passa pelo dono, que decide desmontar.
-  el.addEventListener('cancel', (event) => {
+  element.addEventListener('cancel', (event) => {
     event.preventDefault();
     close();
   });
-  el.addEventListener('mousedown', (event) => {
-    if (event.target === el) close();
+  element.addEventListener('mousedown', (event) => {
+    if (event.target === element) close();
   });
 
   function close() {
@@ -49,15 +49,15 @@ export function createModal(props) {
 
   update(props);
   return {
-    el,
+    element,
     update,
     open() {
-      document.body.append(el);
-      el.showModal();
+      document.body.append(element);
+      element.showModal();
     },
     destroy() {
-      if (el.open) el.close();
-      el.remove();
+      if (element.open) element.close();
+      element.remove();
     },
   };
 }

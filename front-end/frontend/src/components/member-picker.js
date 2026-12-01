@@ -1,4 +1,4 @@
-import { h, reconcileChildren } from '../utils/dom.js';
+import { buildElement, reconcileChildren } from '../utils/dom.js';
 import { icon } from '../utils/icons.js';
 import { createUserSearch } from './user-search.js';
 
@@ -8,14 +8,14 @@ import { createUserSearch } from './user-search.js';
  */
 export function createMemberPicker(props) {
   const selected = new Map();
-  const chips = h('ul', { class: 'member-picker__chips', 'aria-label': 'Pessoas escolhidas' });
+  const chips = buildElement('ul', { class: 'member-picker__chips', 'aria-label': 'Pessoas escolhidas' });
   const finder = createUserSearch({
     search: (term) => props.search(term),
     onPick: toggle,
     multiple: true,
     label: props.label,
   });
-  const el = h('div', { class: 'member-picker' }, chips, finder.el);
+  const element = buildElement('div', { class: 'member-picker' }, chips, finder.element);
   const chipNodes = new Map();
 
   function toggle(user) {
@@ -29,11 +29,11 @@ export function createMemberPicker(props) {
     let chip = chipNodes.get(user.id);
     if (!chip) {
       const name = user.display_name || user.username;
-      chip = h(
+      chip = buildElement(
         'li',
         { class: 'member-picker__chip' },
-        h('span', {}, name),
-        h(
+        buildElement('span', {}, name),
+        buildElement(
           'button',
           {
             class: 'member-picker__remove',
@@ -52,7 +52,7 @@ export function createMemberPicker(props) {
 
   function render() {
     const users = [...selected.values()];
-    for (const id of chipNodes.keys()) if (!selected.has(id)) chipNodes.delete(id);
+    for (const userId of chipNodes.keys()) if (!selected.has(userId)) chipNodes.delete(userId);
     reconcileChildren(chips, users.map(chipFor));
     chips.hidden = users.length === 0;
     for (const button of chips.querySelectorAll('button')) button.disabled = Boolean(props.disabled);
@@ -62,13 +62,13 @@ export function createMemberPicker(props) {
   function update(next) {
     props = { ...props, ...next };
     // Quem passou a ser membro enquanto estava escolhido sai da seleção.
-    for (const id of props.excludeIds ?? []) selected.delete(id);
+    for (const userId of props.excludeIds ?? []) selected.delete(userId);
     render();
   }
 
   update(props);
   return {
-    el,
+    element,
     update,
     focus: () => finder.focus(),
     selected: () => [...selected.values()],

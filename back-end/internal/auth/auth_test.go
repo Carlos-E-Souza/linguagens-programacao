@@ -16,96 +16,96 @@ func testHasher() *Hasher {
 	return NewHasher(bcrypt.MinCost)
 }
 
-func testIssuer(t *testing.T) *TokenIssuer {
-	t.Helper()
+func testIssuer(test *testing.T) *TokenIssuer {
+	test.Helper()
 
-	issuer, err := NewTokenIssuer("test-secret-that-is-long-enough", time.Hour)
-	if err != nil {
-		t.Fatalf("NewTokenIssuer() failed: %v", err)
+	issuer, failure := NewTokenIssuer("test-secret-that-is-long-enough", time.Hour)
+	if failure != nil {
+		test.Fatalf("NewTokenIssuer() failed: %v", failure)
 	}
 	return issuer
 }
 
-func TestHashPasswordAndCheck(t *testing.T) {
-	h := testHasher()
+func TestHashPasswordAndCheck(test *testing.T) {
+	hasher := testHasher()
 
-	hash, err := h.HashPassword("correct horse battery")
-	if err != nil {
-		t.Fatalf("HashPassword() failed: %v", err)
+	hash, failure := hasher.HashPassword("correct horse battery")
+	if failure != nil {
+		test.Fatalf("HashPassword() failed: %v", failure)
 	}
 
 	if strings.Contains(hash, "correct horse battery") {
-		t.Fatal("the hash contains the plaintext password")
+		test.Fatal("the hash contains the plaintext password")
 	}
-	if err := h.CheckPassword(hash, "correct horse battery"); err != nil {
-		t.Errorf("CheckPassword(correct) failed: %v", err)
+	if failure := hasher.CheckPassword(hash, "correct horse battery"); failure != nil {
+		test.Errorf("CheckPassword(correct) failed: %v", failure)
 	}
-	if err := h.CheckPassword(hash, "wrong password"); !errors.Is(err, ErrInvalidCredentials) {
-		t.Errorf("CheckPassword(wrong) error = %v, want ErrInvalidCredentials", err)
+	if failure := hasher.CheckPassword(hash, "wrong password"); !errors.Is(failure, ErrInvalidCredentials) {
+		test.Errorf("CheckPassword(wrong) error = %v, want ErrInvalidCredentials", failure)
 	}
 }
 
 // TestHashPasswordIsSalted prova que duas senhas idênticas geram hashes
 // diferentes, o que torna inútil uma rainbow table.
-func TestHashPasswordIsSalted(t *testing.T) {
-	h := testHasher()
+func TestHashPasswordIsSalted(test *testing.T) {
+	hasher := testHasher()
 
-	first, err := h.HashPassword("same password")
-	if err != nil {
-		t.Fatalf("HashPassword() failed: %v", err)
+	first, failure := hasher.HashPassword("same password")
+	if failure != nil {
+		test.Fatalf("HashPassword() failed: %v", failure)
 	}
-	second, err := h.HashPassword("same password")
-	if err != nil {
-		t.Fatalf("HashPassword() failed: %v", err)
+	second, failure := hasher.HashPassword("same password")
+	if failure != nil {
+		test.Fatalf("HashPassword() failed: %v", failure)
 	}
 
 	if first == second {
-		t.Error("identical passwords produced identical hashes (no salt)")
+		test.Error("identical passwords produced identical hashes (no salt)")
 	}
 }
 
-func TestHashPasswordRejectsShortPassword(t *testing.T) {
-	h := testHasher()
+func TestHashPasswordRejectsShortPassword(test *testing.T) {
+	hasher := testHasher()
 
-	if _, err := h.HashPassword("short"); !errors.Is(err, ErrWeakPassword) {
-		t.Errorf("short password error = %v, want ErrWeakPassword", err)
+	if _, failure := hasher.HashPassword("short"); !errors.Is(failure, ErrWeakPassword) {
+		test.Errorf("short password error = %v, want ErrWeakPassword", failure)
 	}
 }
 
 // TestHashPasswordRejectsOverlongPassword protege o limite de 72 bytes do
 // bcrypt: além dele o final é ignorado sem aviso, e a senha guardada não
 // seria a que o usuário digitou.
-func TestHashPasswordRejectsOverlongPassword(t *testing.T) {
-	h := testHasher()
+func TestHashPasswordRejectsOverlongPassword(test *testing.T) {
+	hasher := testHasher()
 
-	if _, err := h.HashPassword(strings.Repeat("a", 73)); err == nil {
-		t.Error("expected an error for a password longer than 72 bytes")
+	if _, failure := hasher.HashPassword(strings.Repeat("a", 73)); failure == nil {
+		test.Error("expected an error for a password longer than 72 bytes")
 	}
 }
 
-func TestTokenRoundTrip(t *testing.T) {
-	issuer := testIssuer(t)
+func TestTokenRoundTrip(test *testing.T) {
+	issuer := testIssuer(test)
 
-	token, err := issuer.GenerateToken(42)
-	if err != nil {
-		t.Fatalf("GenerateToken() failed: %v", err)
+	token, failure := issuer.GenerateToken(42)
+	if failure != nil {
+		test.Fatalf("GenerateToken() failed: %v", failure)
 	}
 
-	userID, err := issuer.ValidateToken(token)
-	if err != nil {
-		t.Fatalf("ValidateToken() failed: %v", err)
+	userID, failure := issuer.ValidateToken(token)
+	if failure != nil {
+		test.Fatalf("ValidateToken() failed: %v", failure)
 	}
 	if got, want := userID, int64(42); got != want {
-		t.Errorf("user id: got %d, want %d", got, want)
+		test.Errorf("user id: got %d, want %d", got, want)
 	}
 }
 
-func TestValidateTokenRejectsExpired(t *testing.T) {
+func TestValidateTokenRejectsExpired(test *testing.T) {
 	// Uma expiração negativa não pode ser configurada, então o token é
 	// gerado diretamente com um horário no passado.
-	issuer, err := NewTokenIssuer("test-secret-that-is-long-enough", time.Hour)
-	if err != nil {
-		t.Fatalf("NewTokenIssuer() failed: %v", err)
+	issuer, failure := NewTokenIssuer("test-secret-that-is-long-enough", time.Hour)
+	if failure != nil {
+		test.Fatalf("NewTokenIssuer() failed: %v", failure)
 	}
 
 	claims := jwt.RegisteredClaims{
@@ -113,39 +113,39 @@ func TestValidateTokenRejectsExpired(t *testing.T) {
 		IssuedAt:  jwt.NewNumericDate(time.Now().Add(-2 * time.Hour)),
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(-time.Hour)),
 	}
-	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte("test-secret-that-is-long-enough"))
-	if err != nil {
-		t.Fatalf("sign token: %v", err)
+	signed, failure := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte("test-secret-that-is-long-enough"))
+	if failure != nil {
+		test.Fatalf("sign token: %v", failure)
 	}
 
-	if _, err := issuer.ValidateToken(signed); !errors.Is(err, ErrInvalidToken) {
-		t.Errorf("expired token error = %v, want ErrInvalidToken", err)
+	if _, failure := issuer.ValidateToken(signed); !errors.Is(failure, ErrInvalidToken) {
+		test.Errorf("expired token error = %v, want ErrInvalidToken", failure)
 	}
 }
 
-func TestValidateTokenRejectsWrongSecret(t *testing.T) {
-	issuer := testIssuer(t)
+func TestValidateTokenRejectsWrongSecret(test *testing.T) {
+	issuer := testIssuer(test)
 
-	other, err := NewTokenIssuer("a-completely-different-secret", time.Hour)
-	if err != nil {
-		t.Fatalf("NewTokenIssuer() failed: %v", err)
+	other, failure := NewTokenIssuer("a-completely-different-secret", time.Hour)
+	if failure != nil {
+		test.Fatalf("NewTokenIssuer() failed: %v", failure)
 	}
 
-	token, err := other.GenerateToken(1)
-	if err != nil {
-		t.Fatalf("GenerateToken() failed: %v", err)
+	token, failure := other.GenerateToken(1)
+	if failure != nil {
+		test.Fatalf("GenerateToken() failed: %v", failure)
 	}
 
-	if _, err := issuer.ValidateToken(token); !errors.Is(err, ErrInvalidToken) {
-		t.Errorf("foreign token error = %v, want ErrInvalidToken", err)
+	if _, failure := issuer.ValidateToken(token); !errors.Is(failure, ErrInvalidToken) {
+		test.Errorf("foreign token error = %v, want ErrInvalidToken", failure)
 	}
 }
 
 // TestValidateTokenRejectsAlgNone é o clássico ataque ao JWT: um token
 // que declara "alg": "none" não tem assinatura nenhuma. Fixar o método é
 // o que o faz falhar.
-func TestValidateTokenRejectsAlgNone(t *testing.T) {
-	issuer := testIssuer(t)
+func TestValidateTokenRejectsAlgNone(test *testing.T) {
+	issuer := testIssuer(test)
 
 	claims := jwt.RegisteredClaims{
 		Subject:   "1",
@@ -153,36 +153,36 @@ func TestValidateTokenRejectsAlgNone(t *testing.T) {
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodNone, claims)
 
-	unsigned, err := token.SignedString(jwt.UnsafeAllowNoneSignatureType)
-	if err != nil {
-		t.Fatalf("sign none token: %v", err)
+	unsigned, failure := token.SignedString(jwt.UnsafeAllowNoneSignatureType)
+	if failure != nil {
+		test.Fatalf("sign none token: %v", failure)
 	}
 
-	if _, err := issuer.ValidateToken(unsigned); !errors.Is(err, ErrInvalidToken) {
-		t.Errorf("alg=none token error = %v, want ErrInvalidToken", err)
+	if _, failure := issuer.ValidateToken(unsigned); !errors.Is(failure, ErrInvalidToken) {
+		test.Errorf("alg=none token error = %v, want ErrInvalidToken", failure)
 	}
 }
 
 // TestValidateTokenRejectsGarbage cobre entrada malformada vinda de um cliente.
-func TestValidateTokenRejectsGarbage(t *testing.T) {
-	issuer := testIssuer(t)
+func TestValidateTokenRejectsGarbage(test *testing.T) {
+	issuer := testIssuer(test)
 
-	for _, raw := range []string{"", "not-a-token", "a.b.c", "Bearer x"} {
-		if _, err := issuer.ValidateToken(raw); !errors.Is(err, ErrInvalidToken) {
-			t.Errorf("ValidateToken(%q) error = %v, want ErrInvalidToken", raw, err)
+	for _, rawText := range []string{"", "not-a-token", "a.b.c", "Bearer x"} {
+		if _, failure := issuer.ValidateToken(rawText); !errors.Is(failure, ErrInvalidToken) {
+			test.Errorf("ValidateToken(%q) error = %v, want ErrInvalidToken", rawText, failure)
 		}
 	}
 }
 
 // TestNewTokenIssuerRejectsEmptySecret protege a regra de falhar cedo do
 // plano: um servidor sem segredo não pode subir.
-func TestNewTokenIssuerRejectsEmptySecret(t *testing.T) {
-	if _, err := NewTokenIssuer("", time.Hour); err == nil {
-		t.Error("expected an error for an empty secret")
+func TestNewTokenIssuerRejectsEmptySecret(test *testing.T) {
+	if _, failure := NewTokenIssuer("", time.Hour); failure == nil {
+		test.Error("expected an error for an empty secret")
 	}
 }
 
-func TestBearerToken(t *testing.T) {
+func TestBearerToken(test *testing.T) {
 	cases := []struct {
 		name    string
 		header  string
@@ -198,14 +198,14 @@ func TestBearerToken(t *testing.T) {
 		{"no scheme", "abc.def.ghi", "", true},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := BearerToken(tc.header)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("BearerToken() error = %v, wantErr = %v", err, tc.wantErr)
+	for _, testCase := range cases {
+		test.Run(testCase.name, func(test *testing.T) {
+			got, failure := BearerToken(testCase.header)
+			if (failure != nil) != testCase.wantErr {
+				test.Fatalf("BearerToken() error = %v, wantErr = %v", failure, testCase.wantErr)
 			}
-			if got != tc.want {
-				t.Errorf("token: got %q, want %q", got, tc.want)
+			if got != testCase.want {
+				test.Errorf("token: got %q, want %q", got, testCase.want)
 			}
 		})
 	}

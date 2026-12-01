@@ -22,237 +22,237 @@ const e2eWait = 10 * time.Second
 
 // e2eClient é um App com os eventos gravados para o teste esperar por eles.
 type e2eClient struct {
-	t    *testing.T
+	test *testing.T
 	app  *App
 	user api.User
 
-	mu     sync.Mutex
+	mutex  sync.Mutex
 	events []emitted
 	signal chan struct{}
 }
 
-func newE2EClient(t *testing.T) *e2eClient {
-	c := &e2eClient{t: t, app: NewApp(), signal: make(chan struct{}, 1)}
-	c.app.emit = func(name string, data ...any) {
+func newE2EClient(test *testing.T) *e2eClient {
+	client := &e2eClient{test: test, app: NewApp(), signal: make(chan struct{}, 1)}
+	client.app.emit = func(name string, data ...any) {
 		var payload any
 		if len(data) > 0 {
 			payload = data[0]
 		}
-		c.mu.Lock()
-		c.events = append(c.events, emitted{name, payload})
-		c.mu.Unlock()
+		client.mutex.Lock()
+		client.events = append(client.events, emitted{name, payload})
+		client.mutex.Unlock()
 		select {
-		case c.signal <- struct{}{}:
+		case client.signal <- struct{}{}:
 		default:
 		}
 	}
-	t.Cleanup(c.app.Logout)
-	return c
+	test.Cleanup(client.app.Logout)
+	return client
 }
 
 // waitFor espera um evento com o nome dado que satisfaça match, olhando também os que já chegaram.
-func (c *e2eClient) waitFor(name string, match func(any) bool) any {
-	c.t.Helper()
+func (client *e2eClient) waitFor(name string, match func(any) bool) any {
+	client.test.Helper()
 	deadline := time.After(e2eWait)
 	seen := 0
 	for {
-		c.mu.Lock()
-		pending := c.events[seen:]
-		seen = len(c.events)
-		c.mu.Unlock()
-		for _, ev := range pending {
-			if ev.name == name && (match == nil || match(ev.data)) {
-				return ev.data
+		client.mutex.Lock()
+		pending := client.events[seen:]
+		seen = len(client.events)
+		client.mutex.Unlock()
+		for _, event := range pending {
+			if event.name == name && (match == nil || match(event.data)) {
+				return event.data
 			}
 		}
 		select {
-		case <-c.signal:
+		case <-client.signal:
 		case <-time.After(50 * time.Millisecond):
 		case <-deadline:
-			c.t.Fatalf("%s: evento %s não chegou", c.user.Username, name)
+			client.test.Fatalf("%s: evento %s não chegou", client.user.Username, name)
 		}
 	}
 }
 
 // waitUntil espera cond ficar verdadeira.
-func (c *e2eClient) waitUntil(what string, cond func() bool) {
-	c.t.Helper()
+func (client *e2eClient) waitUntil(what string, cond func() bool) {
+	client.test.Helper()
 	deadline := time.Now().Add(e2eWait)
 	for !cond() {
 		if time.Now().After(deadline) {
-			c.t.Fatalf("%s: %s não aconteceu", c.user.Username, what)
+			client.test.Fatalf("%s: %s não aconteceu", client.user.Username, what)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 }
 
-func (c *e2eClient) login(username string) {
-	c.t.Helper()
-	user, err := c.app.Login(username, "senha1234")
-	if err != nil {
-		c.t.Fatalf("login %s: %v", username, err)
+func (client *e2eClient) login(username string) {
+	client.test.Helper()
+	user, failure := client.app.Login(username, "senha1234")
+	if failure != nil {
+		client.test.Fatalf("login %s: %v", username, failure)
 	}
-	c.user = user
-	c.waitUntil("conectar e sincronizar", func() bool {
-		s := c.app.current()
-		if s == nil || c.app.ConnectionState() != events.StateConnected {
+	client.user = user
+	client.waitUntil("conectar e sincronizar", func() bool {
+		userSession := client.app.current()
+		if userSession == nil || client.app.ConnectionState() != events.StateConnected {
 			return false
 		}
-		s.syncMu.Lock()
-		defer s.syncMu.Unlock()
-		return !s.syncActive
+		userSession.syncMutex.Lock()
+		defer userSession.syncMutex.Unlock()
+		return !userSession.syncActive
 	})
 }
 
-func (c *e2eClient) conversation(id int64) (api.Conversation, bool) {
-	s := c.app.current()
-	if s == nil {
+func (client *e2eClient) conversation(conversationID int64) (api.Conversation, bool) {
+	userSession := client.app.current()
+	if userSession == nil {
 		return api.Conversation{}, false
 	}
-	conv, ok, _ := s.cache.GetConversation(s.ctx, id)
-	return conv, ok
+	conversation, found, _ := userSession.cache.GetConversation(userSession.sessionContext, conversationID)
+	return conversation, found
 }
 
-func TestE2EConversationFlow(t *testing.T) {
+func TestE2EConversationFlow(test *testing.T) {
 	server := os.Getenv("E2E_SERVER_URL")
 	if server == "" {
-		t.Skip("defina E2E_SERVER_URL com o endereço do back-end")
+		test.Skip("defina E2E_SERVER_URL com o endereço do back-end")
 	}
-	t.Setenv("SERVER_URL", server)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	test.Setenv("SERVER_URL", server)
+	test.Setenv("XDG_CONFIG_HOME", test.TempDir())
 	suffix := fmt.Sprint(time.Now().UnixNano() % 1_000_000)
 	names := map[string]string{"alice": "alice_" + suffix, "bruno": "bruno_" + suffix, "carla": "carla_" + suffix}
 
-	alice, bruno, carla := newE2EClient(t), newE2EClient(t), newE2EClient(t)
+	alice, bruno, carla := newE2EClient(test), newE2EClient(test), newE2EClient(test)
 	for key, client := range map[string]*e2eClient{"alice": alice, "bruno": bruno, "carla": carla} {
-		if _, err := client.app.Register(names[key], key, "senha1234"); err != nil {
-			t.Fatalf("cadastro %s: %v", key, err)
+		if _, failure := client.app.Register(names[key], key, "senha1234"); failure != nil {
+			test.Fatalf("cadastro %s: %v", key, failure)
 		}
 	}
 	alice.login(names["alice"])
 	bruno.login(names["bruno"])
 
 	// Busca e conversa individual criada pela interface; o outro lado recebe conversation.updated.
-	found, err := alice.app.SearchUsers(names["bruno"])
-	if err != nil || len(found) != 1 || !found[0].Online {
-		t.Fatalf("busca = %+v, erro = %v", found, err)
+	searchResults, failure := alice.app.SearchUsers(names["bruno"])
+	if failure != nil || len(searchResults) != 1 || !searchResults[0].Online {
+		test.Fatalf("busca = %+v, erro = %v", searchResults, failure)
 	}
-	direct, err := alice.app.CreateDirectConversation(found[0].ID)
-	if err != nil {
-		t.Fatalf("criar conversa: %v", err)
+	direct, failure := alice.app.CreateDirectConversation(searchResults[0].ID)
+	if failure != nil {
+		test.Fatalf("criar conversa: %v", failure)
 	}
-	bruno.waitFor(events.ConversationUpdated, func(d any) bool { return d.(api.Conversation).ID == direct.ID })
+	bruno.waitFor(events.ConversationUpdated, func(data any) bool { return data.(api.Conversation).ID == direct.ID })
 
 	// Envio, ACK, entrega e leitura.
-	sent, err := alice.app.SendMessage(direct.ID, "oi, bruno")
-	if err != nil {
-		t.Fatalf("enviar: %v", err)
+	sent, failure := alice.app.SendMessage(direct.ID, "oi, bruno")
+	if failure != nil {
+		test.Fatalf("enviar: %v", failure)
 	}
-	ack := alice.waitFor(events.MessageUpdated, func(d any) bool {
-		return d.(events.MessageUpdatedPayload).ClientID == sent.ClientID
+	ack := alice.waitFor(events.MessageUpdated, func(data any) bool {
+		return data.(events.MessageUpdatedPayload).ClientID == sent.ClientID
 	}).(events.MessageUpdatedPayload)
 	// O ACK espera a gravação no banco; a confirmação de entrega do bruno pode chegar antes e o status já vir
 	// como delivered.
 	if (ack.Status != api.StatusSent && ack.Status != api.StatusDelivered) || ack.Sequence == 0 {
-		t.Fatalf("ACK = %+v", ack)
+		test.Fatalf("ACK = %+v", ack)
 	}
-	bruno.waitFor(events.MessageNew, func(d any) bool { return d.(api.Message).ClientID == sent.ClientID })
-	alice.waitFor(events.MessageStatus, func(d any) bool {
-		p := d.(events.MessageStatusPayload)
-		return p.Status == api.StatusDelivered && p.UpToSequence >= ack.Sequence
+	bruno.waitFor(events.MessageNew, func(data any) bool { return data.(api.Message).ClientID == sent.ClientID })
+	alice.waitFor(events.MessageStatus, func(data any) bool {
+		statusPayload := data.(events.MessageStatusPayload)
+		return statusPayload.Status == api.StatusDelivered && statusPayload.UpToSequence >= ack.Sequence
 	})
-	if conv, _ := bruno.conversation(direct.ID); conv.UnreadCount != 1 {
-		t.Fatalf("não lidas do bruno = %d", conv.UnreadCount)
+	if conversation, _ := bruno.conversation(direct.ID); conversation.UnreadCount != 1 {
+		test.Fatalf("não lidas do bruno = %d", conversation.UnreadCount)
 	}
-	if err := bruno.app.MarkAsRead(direct.ID, ack.Sequence); err != nil {
-		t.Fatal(err)
+	if failure := bruno.app.MarkAsRead(direct.ID, ack.Sequence); failure != nil {
+		test.Fatal(failure)
 	}
-	alice.waitFor(events.MessageStatus, func(d any) bool {
-		p := d.(events.MessageStatusPayload)
-		return p.Status == api.StatusRead && p.UpToSequence >= ack.Sequence
+	alice.waitFor(events.MessageStatus, func(data any) bool {
+		statusPayload := data.(events.MessageStatusPayload)
+		return statusPayload.Status == api.StatusRead && statusPayload.UpToSequence >= ack.Sequence
 	})
 
 	// Presença e envio com o destinatário offline: chega na sincronização ao entrar de novo.
 	bruno.app.Logout()
-	alice.waitFor(events.Presence, func(d any) bool {
-		p := d.(events.PresencePayload)
-		return p.UserID == bruno.user.ID && !p.Online
+	alice.waitFor(events.Presence, func(data any) bool {
+		presencePayload := data.(events.PresencePayload)
+		return presencePayload.UserID == bruno.user.ID && !presencePayload.Online
 	})
-	offline, err := alice.app.SendMessage(direct.ID, "você estava fora")
-	if err != nil {
-		t.Fatal(err)
+	offline, failure := alice.app.SendMessage(direct.ID, "você estava fora")
+	if failure != nil {
+		test.Fatal(failure)
 	}
-	alice.waitFor(events.MessageUpdated, func(d any) bool {
-		return d.(events.MessageUpdatedPayload).ClientID == offline.ClientID
+	alice.waitFor(events.MessageUpdated, func(data any) bool {
+		return data.(events.MessageUpdatedPayload).ClientID == offline.ClientID
 	})
 	bruno.login(names["bruno"])
-	alice.waitFor(events.Presence, func(d any) bool {
-		p := d.(events.PresencePayload)
-		return p.UserID == bruno.user.ID && p.Online
+	alice.waitFor(events.Presence, func(data any) bool {
+		presencePayload := data.(events.PresencePayload)
+		return presencePayload.UserID == bruno.user.ID && presencePayload.Online
 	})
-	history, err := bruno.app.LoadMessages(direct.ID, 0)
-	if err != nil || len(history) != 2 || history[1].ClientID != offline.ClientID {
-		t.Fatalf("histórico do bruno = %+v, erro = %v", history, err)
+	history, failure := bruno.app.LoadMessages(direct.ID, 0)
+	if failure != nil || len(history) != 2 || history[1].ClientID != offline.ClientID {
+		test.Fatalf("histórico do bruno = %+v, erro = %v", history, failure)
 	}
-	if conv, _ := bruno.conversation(direct.ID); conv.UnreadCount != 1 {
-		t.Fatalf("não lidas do bruno depois de voltar = %d", conv.UnreadCount)
+	if conversation, _ := bruno.conversation(direct.ID); conversation.UnreadCount != 1 {
+		test.Fatalf("não lidas do bruno depois de voltar = %d", conversation.UnreadCount)
 	}
 	// Mensagens próprias não contam como não lidas, nem depois de atualizar pelo REST.
-	if _, err := alice.app.ListConversations(); err != nil {
-		t.Fatal(err)
+	if _, failure := alice.app.ListConversations(); failure != nil {
+		test.Fatal(failure)
 	}
 	alice.waitUntil("lista atualizada", func() bool {
-		conv, ok := alice.conversation(direct.ID)
-		return ok && conv.UnreadCount == 0
+		conversation, found := alice.conversation(direct.ID)
+		return found && conversation.UnreadCount == 0
 	})
 
 	// Grupo: criação, mensagem, permissões, remoção e saída.
 	carla.login(names["carla"])
-	group, err := alice.app.CreateGroup("Projeto de LP", []int64{bruno.user.ID})
-	if err != nil {
-		t.Fatalf("criar grupo: %v", err)
+	group, failure := alice.app.CreateGroup("Projeto de LP", []int64{bruno.user.ID})
+	if failure != nil {
+		test.Fatalf("criar grupo: %v", failure)
 	}
-	bruno.waitFor(events.ConversationUpdated, func(d any) bool { return d.(api.Conversation).ID == group.ID })
-	if err := alice.app.AddMembers(group.ID, []int64{carla.user.ID}); err != nil {
-		t.Fatalf("adicionar: %v", err)
+	bruno.waitFor(events.ConversationUpdated, func(data any) bool { return data.(api.Conversation).ID == group.ID })
+	if failure := alice.app.AddMembers(group.ID, []int64{carla.user.ID}); failure != nil {
+		test.Fatalf("adicionar: %v", failure)
 	}
-	carla.waitFor(events.ConversationUpdated, func(d any) bool {
-		return d.(api.Conversation).ID == group.ID && len(d.(api.Conversation).Members) == 3
+	carla.waitFor(events.ConversationUpdated, func(data any) bool {
+		return data.(api.Conversation).ID == group.ID && len(data.(api.Conversation).Members) == 3
 	})
 
-	groupMsg, err := carla.app.SendMessage(group.ID, "cheguei")
-	if err != nil {
-		t.Fatal(err)
+	groupMessage, failure := carla.app.SendMessage(group.ID, "cheguei")
+	if failure != nil {
+		test.Fatal(failure)
 	}
-	alice.waitFor(events.MessageNew, func(d any) bool { return d.(api.Message).ClientID == groupMsg.ClientID })
-	bruno.waitFor(events.MessageNew, func(d any) bool { return d.(api.Message).ClientID == groupMsg.ClientID })
-	carla.waitFor(events.MessageStatus, func(d any) bool {
-		p := d.(events.MessageStatusPayload)
-		return p.ConversationID == group.ID && p.Status == api.StatusDelivered
+	alice.waitFor(events.MessageNew, func(data any) bool { return data.(api.Message).ClientID == groupMessage.ClientID })
+	bruno.waitFor(events.MessageNew, func(data any) bool { return data.(api.Message).ClientID == groupMessage.ClientID })
+	carla.waitFor(events.MessageStatus, func(data any) bool {
+		statusPayload := data.(events.MessageStatusPayload)
+		return statusPayload.ConversationID == group.ID && statusPayload.Status == api.StatusDelivered
 	})
 
-	if err := bruno.app.RemoveMember(group.ID, carla.user.ID); err == nil ||
-		err.Error() != "Só administradores podem remover outros membros." {
-		t.Fatalf("membro comum removendo outro: erro = %v", err)
+	if failure := bruno.app.RemoveMember(group.ID, carla.user.ID); failure == nil ||
+		failure.Error() != "Só administradores podem remover outros membros." {
+		test.Fatalf("membro comum removendo outro: erro = %v", failure)
 	}
-	if err := alice.app.RemoveMember(group.ID, carla.user.ID); err != nil {
-		t.Fatalf("admin removendo: %v", err)
+	if failure := alice.app.RemoveMember(group.ID, carla.user.ID); failure != nil {
+		test.Fatalf("admin removendo: %v", failure)
 	}
-	carla.waitFor(events.ConversationRemoved, func(d any) bool {
-		return d.(events.ConversationRemovedPayload).ConversationID == group.ID
+	carla.waitFor(events.ConversationRemoved, func(data any) bool {
+		return data.(events.ConversationRemovedPayload).ConversationID == group.ID
 	})
-	if _, ok := carla.conversation(group.ID); ok {
-		t.Fatal("grupo continua no cache da carla")
+	if _, found := carla.conversation(group.ID); found {
+		test.Fatal("grupo continua no cache da carla")
 	}
 
-	if err := bruno.app.RemoveMember(group.ID, bruno.user.ID); err != nil {
-		t.Fatalf("sair do grupo: %v", err)
+	if failure := bruno.app.RemoveMember(group.ID, bruno.user.ID); failure != nil {
+		test.Fatalf("sair do grupo: %v", failure)
 	}
-	if _, ok := bruno.conversation(group.ID); ok {
-		t.Fatal("grupo continua no cache do bruno depois de sair")
+	if _, found := bruno.conversation(group.ID); found {
+		test.Fatal("grupo continua no cache do bruno depois de sair")
 	}
-	alice.waitFor(events.ConversationUpdated, func(d any) bool {
-		c := d.(api.Conversation)
-		return c.ID == group.ID && len(c.Members) == 1
+	alice.waitFor(events.ConversationUpdated, func(data any) bool {
+		conversation := data.(api.Conversation)
+		return conversation.ID == group.ID && len(conversation.Members) == 1
 	})
 }

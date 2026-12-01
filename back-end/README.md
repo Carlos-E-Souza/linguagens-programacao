@@ -160,9 +160,9 @@ identificador aparece.
 | `Config`                 | struct            | `internal/config/config.go`   | Agrupa toda a configuração do servidor                |
 | `Load`                   | função            | `internal/config/config.go`   | Lê o ambiente e devolve um `Config` validado          |
 | `isDevMode`              | função            | `internal/config/config.go`   | Avalia `DEV_MODE` a cada chamada (testável)           |
-| `envOr`                  | função            | `internal/config/config.go`   | Lê string com valor padrão                            |
-| `envIntOr`               | função            | `internal/config/config.go`   | Lê inteiro com valor padrão                           |
-| `envDurationOr`          | função            | `internal/config/config.go`   | Lê duração e devolve erro se inválida                 |
+| `envOrDefault`           | função            | `internal/config/config.go`   | Lê string com valor padrão                            |
+| `envIntOrDefault`        | função            | `internal/config/config.go`   | Lê inteiro com valor padrão                           |
+| `envDurationOrDefault`   | função            | `internal/config/config.go`   | Lê duração e devolve erro se inválida                 |
 | `users`                  | tabela            | `migrations/0001_initial.sql` | Contas cadastradas                                    |
 | `conversations`          | tabela            | `migrations/0001_initial.sql` | Conversas individuais e em grupo                      |
 | `conversation_members`   | tabela            | `migrations/0001_initial.sql` | Vínculo entre usuário e conversa                      |

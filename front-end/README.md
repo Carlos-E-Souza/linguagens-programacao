@@ -46,11 +46,11 @@ resultado no store (`state.js`); telas assinam o store e repassam aos componente
 Eventos do Go (`bridge.on(EVENTS.x, ...)`) também entram por `actions.js`. Componentes nunca chamam a ponte nem
 alteram o store; recebem callbacks (`onSelect`, `onLoadOlder`) nas props.
 
-**Contrato de componente.** Cada componente é uma função `createX(props)` que devolve `{ el, update(props), destroy() }`:
+**Contrato de componente.** Cada componente é uma função `createX(props)` que devolve `{ element, update(props), destroy() }`:
 
-- `el` é criado uma vez; `update` altera só o que mudou (`setText`, `toggleClass`), sem recriar a árvore.
+- `element` é criado uma vez; `update` altera só o que mudou (`setText`, `toggleClass`), sem recriar a árvore.
 - Listas são indexadas por chave (`id` da conversa, `client_id` da mensagem) e reordenadas com `reconcileChildren`.
-- Texto do usuário ou do servidor entra sempre como nó de texto (`h()`/`setText`), **nunca** por `innerHTML`.
+- Texto do usuário ou do servidor entra sempre como nó de texto (`buildElement()`/`setText`), **nunca** por `innerHTML`.
   A única marcação inserida é a dos ícones constantes de `utils/icons.js`.
 
 **CSS.** Classes em BEM (`.bloco`, `.bloco__elemento`, `.bloco--modificador`), um bloco por componente. Valores de

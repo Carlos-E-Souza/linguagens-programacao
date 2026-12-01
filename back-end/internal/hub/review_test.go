@@ -18,165 +18,167 @@ import (
 // heldPersister aceita mensagens mas só responde quando liberado, o que as
 // mantém na fila de persistência pelo tempo que o teste precisar.
 type heldPersister struct {
-	mu      sync.Mutex
+	mutex   sync.Mutex
 	waiting []chan models.Message
 	held    []models.Message
 }
 
-func (p *heldPersister) Enqueue(ctx context.Context, msg models.Message) (<-chan models.Message, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	ch := make(chan models.Message, 1)
-	p.waiting = append(p.waiting, ch)
-	p.held = append(p.held, msg)
-	return ch, nil
+func (persister *heldPersister) Enqueue(requestContext context.Context, message models.Message) (<-chan models.Message, error) {
+	persister.mutex.Lock()
+	defer persister.mutex.Unlock()
+	messageChannel := make(chan models.Message, 1)
+	persister.waiting = append(persister.waiting, messageChannel)
+	persister.held = append(persister.held, message)
+	return messageChannel, nil
 }
 
 // release responde a toda mensagem retida como "não gravada".
-func (p *heldPersister) release() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, ch := range p.waiting {
-		ch <- models.Message{}
+func (persister *heldPersister) release() {
+	persister.mutex.Lock()
+	defer persister.mutex.Unlock()
+	for _, messageChannel := range persister.waiting {
+		messageChannel <- models.Message{}
 	}
-	p.waiting = nil
+	persister.waiting = nil
 }
 
 // TestSyncIncludesMessagesStillInTheQueue cobre a Fase 8: uma mensagem
 // aceita mas ainda não gravada faz parte do preenchimento.
-func TestSyncIncludesMessagesStillInTheQueue(t *testing.T) {
-	f := newHubFixture(t)
-	alice, bob, conv := f.createUsers(t)
+func TestSyncIncludesMessagesStillInTheQueue(test *testing.T) {
+	fixture := newHubFixture(test)
+	alice, bob, conversation := fixture.createUsers(test)
 
 	persister := &heldPersister{}
-	h := New(f.hub.cfg, f.store, persister)
-	ctx, stop := context.WithCancel(context.Background())
+	hub := New(fixture.hub.configuration, fixture.store, persister)
+	requestContext, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); h.Run(ctx) }()
+	go func() { defer close(done); hub.Run(requestContext) }()
 	defer func() { persister.release(); stop(); <-done }()
 
-	f2 := &hubFixture{t: t, hub: h, store: f.store, ctx: ctx}
+	secondFixture := &hubFixture{test: test, hub: hub, store: fixture.store, fixtureContext: requestContext}
 
-	aliceClient := f2.addClient(alice.ID)
-	for i := 1; i <= 2; i++ {
-		f2.submit(aliceClient, mustEnvelope(ws.TypeMessageSend, ws.SendPayload{
-			ClientID: fmt.Sprintf("queued-%d", i), ConversationID: conv.ID, Body: "not written yet",
+	aliceClient := secondFixture.addClient(alice.ID)
+	for index := 1; index <= 2; index++ {
+		secondFixture.submit(aliceClient, mustEnvelope(ws.TypeMessageSend, ws.SendPayload{
+			ClientID: fmt.Sprintf("queued-%d", index), ConversationID: conversation.ID, Body: "not written yet",
 		}))
 		// message.new é o sinal de que o hub a aceitou; o ACK espera o
 		// persister retido.
-		waitForType(t, aliceClient, ws.TypeMessageNew, 2*time.Second)
+		waitForType(test, aliceClient, ws.TypeMessageNew, 2*time.Second)
 	}
 
-	bobClient := f2.addClient(bob.ID)
-	f2.submit(bobClient, mustEnvelope(ws.TypeSync, ws.SyncPayload{}))
-	waitForType(t, bobClient, ws.TypeSyncEnd, 3*time.Second)
+	bobClient := secondFixture.addClient(bob.ID)
+	secondFixture.submit(bobClient, mustEnvelope(ws.TypeSync, ws.SyncPayload{}))
+	waitForType(test, bobClient, ws.TypeSyncEnd, 3*time.Second)
 
 	var got []int64
 	for {
-		frame, ok := bobClient.claim(ws.TypeMessageNew)
-		if !ok {
+		frame, found := bobClient.claim(ws.TypeMessageNew)
+		if !found {
 			break
 		}
-		var msg models.Message
-		if err := json.Unmarshal(mustData(t, frame), &msg); err != nil {
-			t.Fatalf("decode message.new: %v", err)
+		var message models.Message
+		if failure := json.Unmarshal(mustDecodeData(test, frame), &message); failure != nil {
+			test.Fatalf("decode message.new: %v", failure)
 		}
-		got = append(got, msg.Sequence)
+		got = append(got, message.Sequence)
 	}
 	if fmt.Sprint(got) != fmt.Sprint([]int64{1, 2}) {
-		t.Errorf("backfill with an unwritten queue: got %v, want [1 2]", got)
+		test.Errorf("backfill with an unwritten queue: got %v, want [1 2]", got)
 	}
 }
 
 // TestMergeBackfill cobre a combinação de mensagens gravadas e não confirmadas.
-func TestMergeBackfill(t *testing.T) {
-	m := func(seq, id int64) models.Message { return models.Message{Sequence: seq, ID: id} }
+func TestMergeBackfill(test *testing.T) {
+	newMessage := func(sequence, messageID int64) models.Message {
+		return models.Message{Sequence: sequence, ID: messageID}
+	}
 
-	stored := []models.Message{m(3, 30), m(4, 40)}
-	unsaved := []models.Message{m(2, 0), m(4, 0), m(6, 0), m(5, 0)}
+	stored := []models.Message{newMessage(3, 30), newMessage(4, 40)}
+	unsaved := []models.Message{newMessage(2, 0), newMessage(4, 0), newMessage(6, 0), newMessage(5, 0)}
 
 	got := mergeBackfill(stored, unsaved, 2, 3)
 
-	want := []models.Message{m(3, 30), m(4, 40), m(5, 0)}
+	want := []models.Message{newMessage(3, 30), newMessage(4, 40), newMessage(5, 0)}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("mergeBackfill: got %v, want %v (after 2, stored rows win, limit 3)", got, want)
+		test.Errorf("mergeBackfill: got %v, want %v (after 2, stored rows win, limit 3)", got, want)
 	}
 }
 
 // TestSlowClientIsClosedWithPolicyViolation confere o código de close que
 // a conexão recebe quando o hub a derruba por fila cheia.
-func TestSlowClientIsClosedWithPolicyViolation(t *testing.T) {
-	f := newHubFixture(t)
-	alice, _, _ := f.createUsers(t)
+func TestSlowClientIsClosedWithPolicyViolation(test *testing.T) {
+	fixture := newHubFixture(test)
+	alice, _, _ := fixture.createUsers(test)
 
 	client, _ := newClient(alice.ID, nil, 1)
-	f.hub.Register(client)
-	for deadline := time.Now().Add(time.Second); !f.hub.IsOnline(alice.ID); {
+	fixture.hub.Register(client)
+	for deadline := time.Now().Add(time.Second); !fixture.hub.IsOnline(alice.ID); {
 		if time.Now().After(deadline) {
-			t.Fatal("client never became online")
+			test.Fatal("client never became online")
 		}
 		time.Sleep(time.Millisecond)
 	}
 
 	client.trySend([]byte(`{"type":"filler"}`)) // agora a fila está cheia
-	f.hub.deliverToUser(alice.ID, []byte(`{"type":"overflow"}`))
+	fixture.hub.deliverToUser(alice.ID, []byte(`{"type":"overflow"}`))
 
 	if code, _ := client.CloseStatus(); code != websocket.StatusPolicyViolation {
-		t.Errorf("close status: got %v, want %v", code, websocket.StatusPolicyViolation)
+		test.Errorf("close status: got %v, want %v", code, websocket.StatusPolicyViolation)
 	}
 
 	// O unregister normal que vem depois não pode sobrescrever o código.
-	f.hub.Unregister(client)
+	fixture.hub.Unregister(client)
 	if code, _ := client.CloseStatus(); code != websocket.StatusPolicyViolation {
-		t.Errorf("close status after unregister: got %v, want %v", code, websocket.StatusPolicyViolation)
+		test.Errorf("close status after unregister: got %v, want %v", code, websocket.StatusPolicyViolation)
 	}
 }
 
 // TestShutdownClosesWithGoingAway confere o código de close de um
 // desligamento gracioso.
-func TestShutdownClosesWithGoingAway(t *testing.T) {
-	f := newHubFixture(t)
-	alice, _, _ := f.createUsers(t)
+func TestShutdownClosesWithGoingAway(test *testing.T) {
+	fixture := newHubFixture(test)
+	alice, _, _ := fixture.createUsers(test)
 
-	client := f.addClient(alice.ID)
-	f.stop()
+	client := fixture.addClient(alice.ID)
+	fixture.stop()
 
 	if code, _ := client.CloseStatus(); code != websocket.StatusGoingAway {
-		t.Errorf("close status: got %v, want %v", code, websocket.StatusGoingAway)
+		test.Errorf("close status: got %v, want %v", code, websocket.StatusGoingAway)
 	}
 }
 
 // TestRemovedMemberReceivesConversationUpdate confere que um usuário
 // removido de um grupo recebe a atualização listando os membros sem ele.
-func TestRemovedMemberReceivesConversationUpdate(t *testing.T) {
-	f := newHubFixture(t)
-	alice, bob, _ := f.createUsers(t)
-	ctx := context.Background()
+func TestRemovedMemberReceivesConversationUpdate(test *testing.T) {
+	fixture := newHubFixture(test)
+	alice, bob, _ := fixture.createUsers(test)
+	requestContext := context.Background()
 
-	group, err := f.store.CreateConversation(ctx, models.ConversationGroup, "team", alice.ID,
+	group, failure := fixture.store.CreateConversation(requestContext, models.ConversationGroup, "team", alice.ID,
 		[]int64{alice.ID, bob.ID}, map[int64]string{alice.ID: models.RoleAdmin})
-	if err != nil {
-		t.Fatalf("CreateConversation() failed: %v", err)
+	if failure != nil {
+		test.Fatalf("CreateConversation() failed: %v", failure)
 	}
 
-	bobClient := f.addClient(bob.ID)
+	bobClient := fixture.addClient(bob.ID)
 
-	if err := f.store.RemoveMember(ctx, group.ID, bob.ID); err != nil {
-		t.Fatalf("RemoveMember() failed: %v", err)
+	if failure := fixture.store.RemoveMember(requestContext, group.ID, bob.ID); failure != nil {
+		test.Fatalf("RemoveMember() failed: %v", failure)
 	}
-	f.hub.Notify(ctx, Notification{
+	fixture.hub.Notify(requestContext, Notification{
 		Type: NotifyConversationUpdated, ConversationID: group.ID, UserIDs: []int64{bob.ID},
 	})
 
-	frame := waitForType(t, bobClient, ws.TypeConversationUpd, 2*time.Second)
+	frame := waitForType(test, bobClient, ws.TypeConversationUpdated, 2*time.Second)
 
 	var payload ws.ConversationUpdatedPayload
-	if err := json.Unmarshal(mustData(t, frame), &payload); err != nil {
-		t.Fatalf("decode conversation.updated: %v", err)
+	if failure := json.Unmarshal(mustDecodeData(test, frame), &payload); failure != nil {
+		test.Fatalf("decode conversation.updated: %v", failure)
 	}
-	for _, m := range payload.Conversation.Members {
-		if m.UserID == bob.ID {
-			t.Error("the removed user is still listed as a member")
+	for _, member := range payload.Conversation.Members {
+		if member.UserID == bob.ID {
+			test.Error("the removed user is still listed as a member")
 		}
 	}
 }
@@ -188,50 +190,50 @@ type failingPersister struct {
 	fails int
 }
 
-func (p *failingPersister) Enqueue(ctx context.Context, msg models.Message) (<-chan models.Message, error) {
-	p.mu.Lock()
-	if p.fails > 0 {
-		p.fails--
-		p.mu.Unlock()
+func (persister *failingPersister) Enqueue(requestContext context.Context, message models.Message) (<-chan models.Message, error) {
+	persister.mutex.Lock()
+	if persister.fails > 0 {
+		persister.fails--
+		persister.mutex.Unlock()
 		return nil, errors.New("store: persistence queue is full")
 	}
-	p.mu.Unlock()
-	return p.recordingPersister.Enqueue(ctx, msg)
+	persister.mutex.Unlock()
+	return persister.recordingPersister.Enqueue(requestContext, message)
 }
 
 // TestRetryAfterEnqueueFailureIsStored prova que uma mensagem recusada
 // pela fila de persistência não recebe ACK do cache de deduplicação na
 // nova tentativa nem deixa buraco na sequence.
-func TestRetryAfterEnqueueFailureIsStored(t *testing.T) {
-	f := newHubFixture(t)
-	alice, _, conv := f.createUsers(t)
+func TestRetryAfterEnqueueFailureIsStored(test *testing.T) {
+	fixture := newHubFixture(test)
+	alice, _, conversation := fixture.createUsers(test)
 
 	persister := &failingPersister{fails: 1}
-	h := New(f.hub.cfg, f.store, persister)
-	ctx, stop := context.WithCancel(context.Background())
+	hub := New(fixture.hub.configuration, fixture.store, persister)
+	requestContext, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); h.Run(ctx) }()
+	go func() { defer close(done); hub.Run(requestContext) }()
 	defer func() { stop(); <-done }()
 
-	f2 := &hubFixture{t: t, hub: h, store: f.store, ctx: ctx}
-	aliceClient := f2.addClient(alice.ID)
+	secondFixture := &hubFixture{test: test, hub: hub, store: fixture.store, fixtureContext: requestContext}
+	aliceClient := secondFixture.addClient(alice.ID)
 	send := mustEnvelope(ws.TypeMessageSend, ws.SendPayload{
-		ClientID: "retry-me", ConversationID: conv.ID, Body: "hello",
+		ClientID: "retry-me", ConversationID: conversation.ID, Body: "hello",
 	})
 
-	f2.submit(aliceClient, send)
-	waitForType(t, aliceClient, ws.TypeError, 2*time.Second)
+	secondFixture.submit(aliceClient, send)
+	waitForType(test, aliceClient, ws.TypeError, 2*time.Second)
 
-	f2.submit(aliceClient, send)
-	frame := waitForType(t, aliceClient, ws.TypeMessageAck, 2*time.Second)
+	secondFixture.submit(aliceClient, send)
+	frame := waitForType(test, aliceClient, ws.TypeMessageAck, 2*time.Second)
 	var ack ws.AckPayload
-	if err := json.Unmarshal(mustData(t, frame), &ack); err != nil {
-		t.Fatalf("decode message.ack: %v", err)
+	if failure := json.Unmarshal(mustDecodeData(test, frame), &ack); failure != nil {
+		test.Fatalf("decode message.ack: %v", failure)
 	}
 	if persister.count() != 1 {
-		t.Fatalf("retry was not handed to the persister: %d messages", persister.count())
+		test.Fatalf("retry was not handed to the persister: %d messages", persister.count())
 	}
 	if ack.Sequence != 1 || ack.ID == 0 {
-		t.Errorf("ack after retry: got sequence %d, id %d; want sequence 1 with an id", ack.Sequence, ack.ID)
+		test.Errorf("ack after retry: got sequence %d, id %d; want sequence 1 with an id", ack.Sequence, ack.ID)
 	}
 }

@@ -1,5 +1,5 @@
-import { h, reconcileChildren, replaceChildren, setText, toggleClass } from '../utils/dom.js';
-import { dayKey, diffMs, formatDay } from '../utils/dates.js';
+import { buildElement, reconcileChildren, replaceChildren, setText, toggleClass } from '../utils/dom.js';
+import { dayKey, millisecondsBetween, formatDay } from '../utils/dates.js';
 import { icon } from '../utils/icons.js';
 import { conversationSubtitle, conversationTitle, messageKey, otherMember, senderName } from '../utils/conversations.js';
 import { createAvatar } from './avatar.js';
@@ -20,14 +20,14 @@ const RENDER_STEP = 100;
 /**
  * Janela da conversa aberta: cabeçalho, histórico com separadores de dia e rolagem infinita para cima, e o campo
  * de escrita.
- * props: { conversation, me, page: { items, hasMore, loading, loaded, error }, onLoadOlder(), onRetry(),
+ * props: { conversation, currentUser, page: { items, hasMore, loading, loaded, error }, onLoadOlder(), onRetry(),
  *          onSend(body), onRetryMessage(clientId), onShowDetails() }
  */
 export function createChatWindow(props) {
   const avatar = createAvatar({ id: 0 });
-  const title = h('h2', { class: 'chat-window__title' });
-  const subtitle = h('p', { class: 'chat-window__subtitle', 'aria-live': 'polite' });
-  const detailsButton = h(
+  const title = buildElement('h2', { class: 'chat-window__title' });
+  const subtitle = buildElement('p', { class: 'chat-window__subtitle', 'aria-live': 'polite' });
+  const detailsButton = buildElement(
     'button',
     {
       class: 'button button--icon chat-window__details',
@@ -38,18 +38,18 @@ export function createChatWindow(props) {
     },
     icon('info'),
   );
-  const header = h(
+  const header = buildElement(
     'header',
     { class: 'chat-window__header' },
-    avatar.el,
-    h('div', { class: 'chat-window__heading' }, title, subtitle),
+    avatar.element,
+    buildElement('div', { class: 'chat-window__heading' }, title, subtitle),
     detailsButton,
   );
 
-  const topStatus = h('div', { class: 'chat-window__top-status', role: 'status' });
-  const rows = h('div', { class: 'chat-window__rows' });
-  const placeholder = h('div', { class: 'chat-window__placeholder' });
-  const scroller = h(
+  const topStatus = buildElement('div', { class: 'chat-window__top-status', role: 'status' });
+  const rows = buildElement('div', { class: 'chat-window__rows' });
+  const placeholder = buildElement('div', { class: 'chat-window__placeholder' });
+  const scroller = buildElement(
     'div',
     { class: 'chat-window__scroller', role: 'log', 'aria-label': 'Mensagens', tabindex: '0' },
     topStatus,
@@ -59,10 +59,10 @@ export function createChatWindow(props) {
   const input = createMessageInput({
     conversationId: props.conversation.id,
     onSend: props.onSend,
-    onLoadDraft: (id) => props.onLoadDraft(id),
-    onSaveDraft: (id, body) => props.onSaveDraft(id, body),
+    onLoadDraft: (draftConversationId) => props.onLoadDraft(draftConversationId),
+    onSaveDraft: (draftConversationId, body) => props.onSaveDraft(draftConversationId, body),
   });
-  const el = h('section', { class: 'chat-window' }, header, scroller, input.el);
+  const element = buildElement('section', { class: 'chat-window' }, header, scroller, input.element);
 
   let conversationId = null;
   let bubbles = new Map();
@@ -90,28 +90,28 @@ export function createChatWindow(props) {
   }
 
   function renderHeader() {
-    const { conversation, me } = props;
+    const { conversation, currentUser } = props;
     const group = conversation.type === 'group';
-    const other = group ? null : otherMember(conversation, me);
-    const name = conversationTitle(conversation, me);
+    const other = group ? null : otherMember(conversation, currentUser);
+    const name = conversationTitle(conversation, currentUser);
     avatar.update({ id: group ? conversation.id : other?.user_id, name, group, online: other?.online });
     setText(title, name);
-    setText(subtitle, conversationSubtitle(conversation, me));
+    setText(subtitle, conversationSubtitle(conversation, currentUser));
     detailsButton.hidden = !group;
     subtitle.dataset.online = String(Boolean(other?.online));
   }
 
   function separatorFor(key, date) {
-    let sep = separators.get(key);
-    if (!sep) {
-      sep = h('div', { class: 'chat-window__day', role: 'separator' }, h('span', {}, formatDay(date)));
-      separators.set(key, sep);
+    let separator = separators.get(key);
+    if (!separator) {
+      separator = buildElement('div', { class: 'chat-window__day', role: 'separator' }, buildElement('span', {}, formatDay(date)));
+      separators.set(key, separator);
     }
-    return sep;
+    return separator;
   }
 
   function renderRows() {
-    const { conversation, me, page } = props;
+    const { conversation, currentUser, page } = props;
     const items = page.items.slice(-renderLimit);
     const group = conversation.type === 'group';
     const nodes = [];
@@ -119,25 +119,25 @@ export function createChatWindow(props) {
     const usedSeparators = new Map();
 
     items.forEach((message, index) => {
-      const prev = items[index - 1];
-      const next = items[index + 1];
+      const previousMessage = items[index - 1];
+      const nextMessage = items[index + 1];
       const day = dayKey(message.created_at);
-      if (!prev || dayKey(prev.created_at) !== day) {
-        const sep = separatorFor(day, message.created_at);
-        usedSeparators.set(day, sep);
-        nodes.push(sep);
+      if (!previousMessage || dayKey(previousMessage.created_at) !== day) {
+        const separator = separatorFor(day, message.created_at);
+        usedSeparators.set(day, separator);
+        nodes.push(separator);
       }
-      const continues = (a, b) =>
-        a && b && a.sender_id === b.sender_id && dayKey(a.created_at) === dayKey(b.created_at) &&
-        diffMs(a.created_at, b.created_at) < GROUP_WINDOW_MS;
-      const own = message.sender_id === me?.id;
-      const first = !continues(prev, message);
+      const continues = (earlier, later) =>
+        earlier && later && earlier.sender_id === later.sender_id && dayKey(earlier.created_at) === dayKey(later.created_at) &&
+        millisecondsBetween(earlier.created_at, later.created_at) < GROUP_WINDOW_MS;
+      const isOwn = message.sender_id === currentUser?.id;
+      const first = !continues(previousMessage, message);
       const bubbleProps = {
         message,
-        own,
+        isOwn,
         first,
-        last: !continues(message, next),
-        sender: group && !own && first ? senderName(conversation, message.sender_id, me) : '',
+        last: !continues(message, nextMessage),
+        sender: group && !isOwn && first ? senderName(conversation, message.sender_id, currentUser) : '',
         onRetry: props.onRetryMessage,
       };
 
@@ -146,7 +146,7 @@ export function createChatWindow(props) {
       if (bubble) bubble.update(bubbleProps);
       else bubble = createMessageBubble(bubbleProps);
       usedBubbles.set(key, bubble);
-      nodes.push(bubble.el);
+      nodes.push(bubble.element);
     });
 
     bubbles = usedBubbles;
@@ -163,11 +163,11 @@ export function createChatWindow(props) {
     if (page.error && !empty) {
       replaceChildren(
         topStatus,
-        h('span', {}, page.error),
-        h('button', { class: 'button button--link', type: 'button', on: { click: props.onRetry } }, 'Tentar novamente'),
+        buildElement('span', {}, page.error),
+        buildElement('button', { class: 'button button--link', type: 'button', on: { click: props.onRetry } }, 'Tentar novamente'),
       );
     } else if (page.loading && !empty) {
-      replaceChildren(topStatus, h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Carregando mensagens anteriores…');
+      replaceChildren(topStatus, buildElement('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Carregando mensagens anteriores…');
     } else if (page.loaded && !page.hasMore && !empty && page.items.length <= renderLimit) {
       replaceChildren(topStatus, 'Início da conversa');
     } else {
@@ -181,10 +181,10 @@ export function createChatWindow(props) {
       replaceChildren(
         placeholder,
         emptyState('alert', 'Não foi possível carregar as mensagens', page.error),
-        h('button', { class: 'button button--link', type: 'button', on: { click: props.onRetry } }, 'Tentar novamente'),
+        buildElement('button', { class: 'button button--link', type: 'button', on: { click: props.onRetry } }, 'Tentar novamente'),
       );
     } else if (!page.loaded) {
-      replaceChildren(placeholder, h('span', { class: 'spinner', role: 'status', 'aria-label': 'Carregando mensagens' }));
+      replaceChildren(placeholder, buildElement('span', { class: 'spinner', role: 'status', 'aria-label': 'Carregando mensagens' }));
     } else {
       replaceChildren(placeholder, emptyState('chat', 'Nenhuma mensagem ainda', 'As mensagens desta conversa aparecem aqui.'));
     }
@@ -204,8 +204,8 @@ export function createChatWindow(props) {
     input.update({ conversationId: props.conversation.id, onSend: props.onSend });
 
     const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < STICK_TO_BOTTOM;
-    const prevHeight = scroller.scrollHeight;
-    const prevTop = scroller.scrollTop;
+    const previousHeight = scroller.scrollHeight;
+    const previousTop = scroller.scrollTop;
     // De volta ao fim depois de ler o histórico: tira do DOM as mensagens antigas que estavam visíveis.
     if (!switched && nearBottom && renderLimit > RENDER_WINDOW) renderLimit = RENDER_WINDOW;
 
@@ -219,8 +219,8 @@ export function createChatWindow(props) {
       scroller.scrollTop = scroller.scrollHeight;
     } else if (newFirst !== firstKey) {
       // Página antiga entrou acima: mantém a mesma mensagem sob os olhos do usuário.
-      scroller.scrollTop = prevTop + (scroller.scrollHeight - prevHeight);
-    } else if (newLast !== lastKey && (nearBottom || items[items.length - 1]?.sender_id === props.me?.id)) {
+      scroller.scrollTop = previousTop + (scroller.scrollHeight - previousHeight);
+    } else if (newLast !== lastKey && (nearBottom || items[items.length - 1]?.sender_id === props.currentUser?.id)) {
       // Mensagem nova no fim: acompanha se o usuário já estava no fim ou se foi ele quem enviou.
       scroller.scrollTop = scroller.scrollHeight;
     }
@@ -232,15 +232,15 @@ export function createChatWindow(props) {
   }
 
   update(props);
-  return { el, update, flushDrafts: () => input.flush(), destroy: () => input.destroy() };
+  return { element, update, flushDrafts: () => input.flush(), destroy: () => input.destroy() };
 }
 
 function emptyState(iconName, titleText, text) {
-  return h(
+  return buildElement(
     'div',
     { class: 'empty-state' },
-    h('span', { class: 'empty-state__icon' }, icon(iconName)),
-    h('p', { class: 'empty-state__title' }, titleText),
-    h('p', { class: 'empty-state__text' }, text),
+    buildElement('span', { class: 'empty-state__icon' }, icon(iconName)),
+    buildElement('p', { class: 'empty-state__title' }, titleText),
+    buildElement('p', { class: 'empty-state__text' }, text),
   );
 }

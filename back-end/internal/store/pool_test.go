@@ -14,17 +14,17 @@ import (
 
 // newStoreFixture abre um banco migrado e devolve um Store real, para que
 // estes testes exercitem o SQL de verdade em vez de um dublê.
-func newStoreFixture(t *testing.T) *db.Store {
-	t.Helper()
+func newStoreFixture(test *testing.T) *db.Store {
+	test.Helper()
 
-	handle, err := db.Open(context.Background(), filepath.Join(t.TempDir(), "pool.db"))
-	if err != nil {
-		t.Fatalf("db.Open() failed: %v", err)
+	handle, failure := db.Open(context.Background(), filepath.Join(test.TempDir(), "pool.db"))
+	if failure != nil {
+		test.Fatalf("db.Open() failed: %v", failure)
 	}
-	t.Cleanup(func() { handle.Close() })
+	test.Cleanup(func() { handle.Close() })
 
-	if err := db.Migrate(context.Background(), handle); err != nil {
-		t.Fatalf("db.Migrate() failed: %v", err)
+	if failure := db.Migrate(context.Background(), handle); failure != nil {
+		test.Fatalf("db.Migrate() failed: %v", failure)
 	}
 
 	return db.NewStore(handle)
@@ -32,35 +32,35 @@ func newStoreFixture(t *testing.T) *db.Store {
 
 // seedConversation cria os usuários e a conversa de que uma mensagem
 // precisa, para satisfazer as chaves estrangeiras.
-func seedConversation(t *testing.T, s *db.Store) models.Conversation {
-	t.Helper()
+func seedConversation(test *testing.T, store *db.Store) models.Conversation {
+	test.Helper()
 
-	ctx := context.Background()
+	requestContext := context.Background()
 
-	alice, err := s.CreateUser(ctx, "alice", "Alice", "hash")
-	if err != nil {
-		t.Fatalf("CreateUser(alice) failed: %v", err)
+	alice, failure := store.CreateUser(requestContext, "alice", "Alice", "hash")
+	if failure != nil {
+		test.Fatalf("CreateUser(alice) failed: %v", failure)
 	}
-	bob, err := s.CreateUser(ctx, "bob", "Bob", "hash")
-	if err != nil {
-		t.Fatalf("CreateUser(bob) failed: %v", err)
+	bob, failure := store.CreateUser(requestContext, "bob", "Bob", "hash")
+	if failure != nil {
+		test.Fatalf("CreateUser(bob) failed: %v", failure)
 	}
 
-	conv, err := s.CreateConversation(ctx,
+	conversation, failure := store.CreateConversation(requestContext,
 		models.ConversationDirect, "", alice.ID, []int64{alice.ID, bob.ID}, nil)
-	if err != nil {
-		t.Fatalf("CreateConversation() failed: %v", err)
+	if failure != nil {
+		test.Fatalf("CreateConversation() failed: %v", failure)
 	}
 
-	return conv
+	return conversation
 }
 
 // TestPoolPersistsEnqueuedMessages é a garantia de ponta a ponta: o que o
 // hub enfileira acaba no banco depois de um despacho.
-func TestPoolPersistsEnqueuedMessages(t *testing.T) {
-	ctx := context.Background()
-	store := newStoreFixture(t)
-	conv := seedConversation(t, store)
+func TestPoolPersistsEnqueuedMessages(test *testing.T) {
+	requestContext := context.Background()
+	store := newStoreFixture(test)
+	conversation := seedConversation(test, store)
 
 	pool := NewPool(store, Options{
 		Workers:     1,
@@ -70,26 +70,26 @@ func TestPoolPersistsEnqueuedMessages(t *testing.T) {
 		EnqueueWait: time.Second,
 	})
 
-	for i := 1; i <= 3; i++ {
-		msg := models.Message{
-			ConversationID: conv.ID,
-			Sequence:       int64(i),
-			SenderID:       conv.CreatedBy,
-			ClientID:       "client-" + string(rune('0'+i)),
+	for index := 1; index <= 3; index++ {
+		message := models.Message{
+			ConversationID: conversation.ID,
+			Sequence:       int64(index),
+			SenderID:       conversation.CreatedBy,
+			ClientID:       "client-" + string(rune('0'+index)),
 			Body:           "body",
 			CreatedAt:      time.Now().UTC(),
 		}
-		if _, err := pool.Enqueue(ctx, msg); err != nil {
-			t.Fatalf("Enqueue(%d) failed: %v", i, err)
+		if _, failure := pool.Enqueue(requestContext, message); failure != nil {
+			test.Fatalf("Enqueue(%d) failed: %v", index, failure)
 		}
 	}
 
 	// Espera o despacho em vez de disputar com ele.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		messages, err := store.ListMessages(ctx, conv.ID, 0, 10)
-		if err != nil {
-			t.Fatalf("ListMessages() failed: %v", err)
+		messages, failure := store.ListMessages(requestContext, conversation.ID, 0, 10)
+		if failure != nil {
+			test.Fatalf("ListMessages() failed: %v", failure)
 		}
 		if len(messages) == 3 {
 			break
@@ -97,44 +97,44 @@ func TestPoolPersistsEnqueuedMessages(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	messages, err := store.ListMessages(ctx, conv.ID, 0, 10)
-	if err != nil {
-		t.Fatalf("ListMessages() failed: %v", err)
+	messages, failure := store.ListMessages(requestContext, conversation.ID, 0, 10)
+	if failure != nil {
+		test.Fatalf("ListMessages() failed: %v", failure)
 	}
 	if got, want := len(messages), 3; got != want {
-		t.Fatalf("persisted messages: got %d, want %d", got, want)
+		test.Fatalf("persisted messages: got %d, want %d", got, want)
 	}
 
 	// As linhas devolvidas trazem os IDs e sequences atribuídos.
-	for i, msg := range messages {
-		if msg.ID == 0 {
-			t.Errorf("message %d has no ID", i)
+	for index, message := range messages {
+		if message.ID == 0 {
+			test.Errorf("message %d has no ID", index)
 		}
-		if got, want := msg.Sequence, int64(i+1); got != want {
-			t.Errorf("message %d sequence: got %d, want %d", i, got, want)
+		if got, want := message.Sequence, int64(index+1); got != want {
+			test.Errorf("message %d sequence: got %d, want %d", index, got, want)
 		}
 	}
 
 	// last_sequence precisa ter avançado para o hub poder se inicializar.
-	last, err := store.LastSequence(ctx, conv.ID)
-	if err != nil {
-		t.Fatalf("LastSequence() failed: %v", err)
+	last, failure := store.LastSequence(requestContext, conversation.ID)
+	if failure != nil {
+		test.Fatalf("LastSequence() failed: %v", failure)
 	}
 	if got, want := last, int64(3); got != want {
-		t.Errorf("last_sequence: got %d, want %d", got, want)
+		test.Errorf("last_sequence: got %d, want %d", got, want)
 	}
 
-	if err := pool.Shutdown(ctx); err != nil {
-		t.Fatalf("Shutdown() failed: %v", err)
+	if failure := pool.Shutdown(requestContext); failure != nil {
+		test.Fatalf("Shutdown() failed: %v", failure)
 	}
 }
 
 // TestPoolShutdownDrainsQueue cobre a promessa do desligamento gracioso:
 // uma mensagem aceita antes do desligamento ainda precisa ser gravada.
-func TestPoolShutdownDrainsQueue(t *testing.T) {
-	ctx := context.Background()
-	store := newStoreFixture(t)
-	conv := seedConversation(t, store)
+func TestPoolShutdownDrainsQueue(test *testing.T) {
+	requestContext := context.Background()
+	store := newStoreFixture(test)
+	conversation := seedConversation(test, store)
 
 	pool := NewPool(store, Options{
 		Workers:     1,
@@ -144,69 +144,69 @@ func TestPoolShutdownDrainsQueue(t *testing.T) {
 		EnqueueWait: time.Second,
 	})
 
-	for i := 1; i <= 5; i++ {
-		if _, err := pool.Enqueue(ctx, models.Message{
-			ConversationID: conv.ID,
-			Sequence:       int64(i),
-			SenderID:       conv.CreatedBy,
-			ClientID:       "drain-" + string(rune('0'+i)),
+	for index := 1; index <= 5; index++ {
+		if _, failure := pool.Enqueue(requestContext, models.Message{
+			ConversationID: conversation.ID,
+			Sequence:       int64(index),
+			SenderID:       conversation.CreatedBy,
+			ClientID:       "drain-" + string(rune('0'+index)),
 			Body:           "pending",
 			CreatedAt:      time.Now().UTC(),
-		}); err != nil {
-			t.Fatalf("Enqueue(%d) failed: %v", i, err)
+		}); failure != nil {
+			test.Fatalf("Enqueue(%d) failed: %v", index, failure)
 		}
 	}
 
-	if err := pool.Shutdown(ctx); err != nil {
-		t.Fatalf("Shutdown() failed: %v", err)
+	if failure := pool.Shutdown(requestContext); failure != nil {
+		test.Fatalf("Shutdown() failed: %v", failure)
 	}
 
-	messages, err := store.ListMessages(ctx, conv.ID, 0, 10)
-	if err != nil {
-		t.Fatalf("ListMessages() failed: %v", err)
+	messages, failure := store.ListMessages(requestContext, conversation.ID, 0, 10)
+	if failure != nil {
+		test.Fatalf("ListMessages() failed: %v", failure)
 	}
 	if got, want := len(messages), 5; got != want {
-		t.Errorf("messages after shutdown: got %d, want %d (queue was not drained)", got, want)
+		test.Errorf("messages after shutdown: got %d, want %d (queue was not drained)", got, want)
 	}
 }
 
 // TestPoolRejectsEnqueueAfterShutdown documenta que o pool falha de forma
 // visível em vez de aceitar uma mensagem que nunca vai gravar.
-func TestPoolRejectsEnqueueAfterShutdown(t *testing.T) {
-	ctx := context.Background()
-	store := newStoreFixture(t)
-	conv := seedConversation(t, store)
+func TestPoolRejectsEnqueueAfterShutdown(test *testing.T) {
+	requestContext := context.Background()
+	store := newStoreFixture(test)
+	conversation := seedConversation(test, store)
 
 	pool := NewPool(store, DefaultOptions(8, 1))
 
-	if err := pool.Shutdown(ctx); err != nil {
-		t.Fatalf("Shutdown() failed: %v", err)
+	if failure := pool.Shutdown(requestContext); failure != nil {
+		test.Fatalf("Shutdown() failed: %v", failure)
 	}
 
-	_, err := pool.Enqueue(ctx, models.Message{
-		ConversationID: conv.ID,
+	_, failure := pool.Enqueue(requestContext, models.Message{
+		ConversationID: conversation.ID,
 		Sequence:       1,
-		SenderID:       conv.CreatedBy,
+		SenderID:       conversation.CreatedBy,
 		ClientID:       "late",
 		Body:           "too late",
 		CreatedAt:      time.Now().UTC(),
 	})
-	if err == nil {
-		t.Error("expected an error when enqueuing into a closed pool")
+	if failure == nil {
+		test.Error("expected an error when enqueuing into a closed pool")
 	}
 }
 
 // TestPoolShutdownIsIdempotent protege contra um panic de fechamento
 // duplo, já que vários caminhos de desligamento podem rodar.
-func TestPoolShutdownIsIdempotent(t *testing.T) {
-	ctx := context.Background()
-	store := newStoreFixture(t)
+func TestPoolShutdownIsIdempotent(test *testing.T) {
+	requestContext := context.Background()
+	store := newStoreFixture(test)
 
 	pool := NewPool(store, DefaultOptions(8, 1))
 
-	for i := 0; i < 3; i++ {
-		if err := pool.Shutdown(ctx); err != nil {
-			t.Fatalf("Shutdown() call %d failed: %v", i+1, err)
+	for index := 0; index < 3; index++ {
+		if failure := pool.Shutdown(requestContext); failure != nil {
+			test.Fatalf("Shutdown() call %d failed: %v", index+1, failure)
 		}
 	}
 }
@@ -218,22 +218,22 @@ type blockingWriter struct {
 	started chan struct{}
 	once    sync.Once
 
-	mu      sync.Mutex
+	mutex   sync.Mutex
 	written []models.Message
 }
 
-func (w *blockingWriter) InsertMessages(ctx context.Context, messages []models.Message) ([]models.Message, error) {
-	w.once.Do(func() { close(w.started) })
-	<-w.release
+func (writer *blockingWriter) InsertMessages(requestContext context.Context, messages []models.Message) ([]models.Message, error) {
+	writer.once.Do(func() { close(writer.started) })
+	<-writer.release
 
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.written = append(w.written, messages...)
+	writer.mutex.Lock()
+	defer writer.mutex.Unlock()
+	writer.written = append(writer.written, messages...)
 
 	stored := make([]models.Message, len(messages))
-	for i, m := range messages {
-		m.ID = int64(len(w.written) - len(messages) + i + 1)
-		stored[i] = m
+	for index, message := range messages {
+		message.ID = int64(len(writer.written) - len(messages) + index + 1)
+		stored[index] = message
 	}
 	return stored, nil
 }
@@ -242,7 +242,7 @@ func (w *blockingWriter) InsertMessages(ctx context.Context, messages []models.M
 // Enqueue espera até EnqueueWait e então falha em vez de descartar a
 // mensagem em silêncio, e tudo o que ele aceitou ainda é gravado quando o
 // gravador se recupera.
-func TestPoolFullQueueAppliesBackpressure(t *testing.T) {
+func TestPoolFullQueueAppliesBackpressure(test *testing.T) {
 	writer := &blockingWriter{release: make(chan struct{}), started: make(chan struct{})}
 
 	pool := NewPool(writer, Options{
@@ -253,43 +253,43 @@ func TestPoolFullQueueAppliesBackpressure(t *testing.T) {
 		EnqueueWait: 50 * time.Millisecond,
 	})
 
-	msg := func(n int) models.Message {
-		return models.Message{ConversationID: 1, Sequence: int64(n), SenderID: 1,
-			ClientID: fmt.Sprintf("full-%d", n), Body: "x", CreatedAt: time.Now().UTC()}
+	newMessage := func(count int) models.Message {
+		return models.Message{ConversationID: 1, Sequence: int64(count), SenderID: 1,
+			ClientID: fmt.Sprintf("full-%d", count), Body: "x", CreatedAt: time.Now().UTC()}
 	}
-	ctx := context.Background()
+	requestContext := context.Background()
 
 	// A primeira mensagem é pega pelo worker, que então bloqueia.
-	if _, err := pool.Enqueue(ctx, msg(1)); err != nil {
-		t.Fatalf("Enqueue(1) failed: %v", err)
+	if _, failure := pool.Enqueue(requestContext, newMessage(1)); failure != nil {
+		test.Fatalf("Enqueue(1) failed: %v", failure)
 	}
 	<-writer.started
 
 	// A segunda ocupa a única vaga da fila.
-	if _, err := pool.Enqueue(ctx, msg(2)); err != nil {
-		t.Fatalf("Enqueue(2) failed: %v", err)
+	if _, failure := pool.Enqueue(requestContext, newMessage(2)); failure != nil {
+		test.Fatalf("Enqueue(2) failed: %v", failure)
 	}
 
 	// A terceira não tem para onde ir: precisa esperar e então falhar.
 	start := time.Now()
-	if _, err := pool.Enqueue(ctx, msg(3)); err == nil {
-		t.Fatal("Enqueue(3) succeeded on a full queue; want an error")
+	if _, failure := pool.Enqueue(requestContext, newMessage(3)); failure == nil {
+		test.Fatal("Enqueue(3) succeeded on a full queue; want an error")
 	}
 	if waited := time.Since(start); waited < 40*time.Millisecond {
-		t.Errorf("Enqueue(3) gave up after %s; want it to wait about EnqueueWait (50ms)", waited)
+		test.Errorf("Enqueue(3) gave up after %s; want it to wait about EnqueueWait (50ms)", waited)
 	}
 
 	close(writer.release)
 
-	shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	shutdownContext, cancel := context.WithTimeout(requestContext, 5*time.Second)
 	defer cancel()
-	if err := pool.Shutdown(shutdownCtx); err != nil {
-		t.Fatalf("Shutdown() failed: %v", err)
+	if failure := pool.Shutdown(shutdownContext); failure != nil {
+		test.Fatalf("Shutdown() failed: %v", failure)
 	}
 
-	writer.mu.Lock()
-	defer writer.mu.Unlock()
+	writer.mutex.Lock()
+	defer writer.mutex.Unlock()
 	if got, want := len(writer.written), 2; got != want {
-		t.Errorf("messages written: got %d, want %d (both accepted messages)", got, want)
+		test.Errorf("messages written: got %d, want %d (both accepted messages)", got, want)
 	}
 }

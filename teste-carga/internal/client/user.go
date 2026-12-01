@@ -36,182 +36,182 @@ type User struct {
 	Token         string
 	Conversations []UserConversation
 
-	conn     *websocket.Conn
-	writeMu  sync.Mutex // leitor (recibos) e enviador escrevem na mesma conexão
-	closing  atomic.Bool
-	done     chan struct{}
-	rec      *metrics.Recorder
-	receipts bool
+	connection *websocket.Conn
+	writeMutex sync.Mutex // leitor (recibos) e enviador escrevem na mesma conexão
+	closing    atomic.Bool
+	done       chan struct{}
+	recorder   *metrics.Recorder
+	receipts   bool
 
 	// O leitor só anota o maior sequence por conversa; receiptWriter envia.
-	receiptMu      sync.Mutex
+	receiptMutex   sync.Mutex
 	pendingReceipt map[int64]int64
 	receiptWake    chan struct{}
 }
 
 // Connect abre /ws autenticado e inicia a goroutine leitora.
-func (u *User) Connect(ctx context.Context, wsURL string, rec *metrics.Recorder, receipts bool) error {
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + u.Token}},
+func (user *User) Connect(requestContext context.Context, wsURL string, recorder *metrics.Recorder, receipts bool) error {
+	connection, _, failure := websocket.Dial(requestContext, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + user.Token}},
 	})
-	if err != nil {
-		return err
+	if failure != nil {
+		return failure
 	}
-	conn.SetReadLimit(1 << 20)
-	u.conn, u.rec, u.receipts = conn, rec, receipts
-	u.done = make(chan struct{})
-	u.pendingReceipt = map[int64]int64{}
-	u.receiptWake = make(chan struct{}, 1)
-	go u.readLoop()
+	connection.SetReadLimit(1 << 20)
+	user.connection, user.recorder, user.receipts = connection, recorder, receipts
+	user.done = make(chan struct{})
+	user.pendingReceipt = map[int64]int64{}
+	user.receiptWake = make(chan struct{}, 1)
+	go user.readLoop()
 	if receipts {
-		go u.receiptWriter()
+		go user.receiptWriter()
 	}
 	return nil
 }
 
 // Send publica uma mensagem nova na conversa e a registra no coletor.
 //
-// ctx só decide se o envio começa: a escrita usa um contexto próprio, porque
+// requestContext só decide se o envio começa: a escrita usa um contexto próprio, porque
 // o coder/websocket fecha a conexão inteira quando o contexto de uma escrita
 // em andamento acaba. O instante do envio é marcado depois de obter a vez de
 // escrever, para a espera local não contar como latência do servidor.
-func (u *User) Send(ctx context.Context, conv UserConversation, rec *metrics.Recorder) error {
-	if err := ctx.Err(); err != nil {
-		return err
+func (user *User) Send(requestContext context.Context, conversation UserConversation, recorder *metrics.Recorder) error {
+	if failure := requestContext.Err(); failure != nil {
+		return failure
 	}
 	clientID := uuid.NewString()
-	env, err := protocol.NewEnvelope(protocol.TypeMessageSend, protocol.SendPayload{
-		ClientID: clientID, ConversationID: conv.ID, Body: "carga " + clientID,
+	envelope, failure := protocol.NewEnvelope(protocol.TypeMessageSend, protocol.SendPayload{
+		ClientID: clientID, ConversationID: conversation.ID, Body: "carga " + clientID,
 	})
-	if err != nil {
-		return err
+	if failure != nil {
+		return failure
 	}
-	return u.write(env, func() {
-		rec.Sent(clientID, conv.ID, conv.Kind, u.ID, conv.Recipients, time.Now())
+	return user.write(envelope, func() {
+		recorder.Sent(clientID, conversation.ID, conversation.Kind, user.ID, conversation.Recipients, time.Now())
 	})
 }
 
 // Close encerra a conexão sem contar como desconexão e espera o leitor sair.
-func (u *User) Close() {
-	if u.conn == nil || !u.closing.CompareAndSwap(false, true) {
+func (user *User) Close() {
+	if user.connection == nil || !user.closing.CompareAndSwap(false, true) {
 		return
 	}
-	u.writeMu.Lock()
-	_ = u.conn.Close(websocket.StatusNormalClosure, "fim do teste")
-	u.writeMu.Unlock()
-	<-u.done
+	user.writeMutex.Lock()
+	_ = user.connection.Close(websocket.StatusNormalClosure, "fim do teste")
+	user.writeMutex.Unlock()
+	<-user.done
 }
 
 // write envia um frame; beforeWrite (se não nil) roda já com a vez de escrever.
-func (u *User) write(env protocol.Envelope, beforeWrite func()) error {
-	data, err := json.Marshal(env)
-	if err != nil {
-		return err
+func (user *User) write(envelope protocol.Envelope, beforeWrite func()) error {
+	data, failure := json.Marshal(envelope)
+	if failure != nil {
+		return failure
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	requestContext, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
-	u.writeMu.Lock()
-	defer u.writeMu.Unlock()
+	user.writeMutex.Lock()
+	defer user.writeMutex.Unlock()
 	if beforeWrite != nil {
 		beforeWrite()
 	}
-	return u.conn.Write(ctx, websocket.MessageText, data)
+	return user.connection.Write(requestContext, websocket.MessageText, data)
 }
 
 // readLoop drena a conexão sem parar: o servidor derruba clientes lentos.
-func (u *User) readLoop() {
-	defer close(u.done)
-	ctx := context.Background()
+func (user *User) readLoop() {
+	defer close(user.done)
+	requestContext := context.Background()
 	for {
-		_, data, err := u.conn.Read(ctx)
-		if err != nil {
-			u.lost()
+		_, data, failure := user.connection.Read(requestContext)
+		if failure != nil {
+			user.lost()
 			return
 		}
-		at := time.Now()
-		var env protocol.Envelope
-		if err := json.Unmarshal(data, &env); err != nil {
-			u.rec.Error("invalid_frame")
+		timestamp := time.Now()
+		var envelope protocol.Envelope
+		if failure := json.Unmarshal(data, &envelope); failure != nil {
+			user.recorder.Error("invalid_frame")
 			continue
 		}
-		switch env.Type {
+		switch envelope.Type {
 		case protocol.TypeMessageAck:
-			var p protocol.AckPayload
-			if json.Unmarshal(env.Data, &p) == nil {
-				u.rec.Acked(p.ClientID, at)
+			var ack protocol.AckPayload
+			if json.Unmarshal(envelope.Data, &ack) == nil {
+				user.recorder.Acked(ack.ClientID, timestamp)
 			}
 		case protocol.TypeMessageNew:
-			var m protocol.Message
-			if json.Unmarshal(env.Data, &m) != nil {
-				u.rec.Error("invalid_frame")
+			var message protocol.Message
+			if json.Unmarshal(envelope.Data, &message) != nil {
+				user.recorder.Error("invalid_frame")
 				continue
 			}
-			u.rec.Received(u.ID, m, at)
-			if u.receipts && m.SenderID != u.ID {
-				u.queueReceipt(m)
+			user.recorder.Received(user.ID, message, timestamp)
+			if user.receipts && message.SenderID != user.ID {
+				user.queueReceipt(message)
 			}
 		case protocol.TypeMessageStatus:
-			var p protocol.StatusPayload
-			if json.Unmarshal(env.Data, &p) == nil {
-				u.rec.Status(p.Status)
+			var status protocol.StatusPayload
+			if json.Unmarshal(envelope.Data, &status) == nil {
+				user.recorder.Status(status.Status)
 			}
 		case protocol.TypeError:
-			var p protocol.ErrorPayload
-			if json.Unmarshal(env.Data, &p) == nil {
-				u.rec.Error(p.Code)
+			var errorPayload protocol.ErrorPayload
+			if json.Unmarshal(envelope.Data, &errorPayload) == nil {
+				user.recorder.Error(errorPayload.Code)
 			}
 		case protocol.TypeServerShutdown:
-			u.lost()
-			_ = u.conn.CloseNow()
+			user.lost()
+			_ = user.connection.CloseNow()
 			return
 		}
 	}
 }
 
 // lost conta a desconexão, exceto quando o próprio teste fechou a conexão.
-func (u *User) lost() {
-	if u.closing.CompareAndSwap(false, true) {
-		u.rec.Disconnected(u.ID)
+func (user *User) lost() {
+	if user.closing.CompareAndSwap(false, true) {
+		user.recorder.Disconnected(user.ID)
 	}
 }
 
 // queueReceipt anota o recibo sem bloquear o leitor.
-func (u *User) queueReceipt(m protocol.Message) {
-	u.receiptMu.Lock()
-	if m.Sequence > u.pendingReceipt[m.ConversationID] {
-		u.pendingReceipt[m.ConversationID] = m.Sequence
+func (user *User) queueReceipt(message protocol.Message) {
+	user.receiptMutex.Lock()
+	if message.Sequence > user.pendingReceipt[message.ConversationID] {
+		user.pendingReceipt[message.ConversationID] = message.Sequence
 	}
-	u.receiptMu.Unlock()
+	user.receiptMutex.Unlock()
 	select {
-	case u.receiptWake <- struct{}{}:
+	case user.receiptWake <- struct{}{}:
 	default:
 	}
 }
 
 // receiptWriter envia os recibos agrupados até a conexão acabar.
-func (u *User) receiptWriter() {
+func (user *User) receiptWriter() {
 	for {
 		select {
-		case <-u.done:
+		case <-user.done:
 			return
-		case <-u.receiptWake:
+		case <-user.receiptWake:
 		}
 		select {
-		case <-u.done:
+		case <-user.done:
 			return
 		case <-time.After(receiptFlushInterval):
 		}
-		u.receiptMu.Lock()
-		batch := u.pendingReceipt
-		u.pendingReceipt = map[int64]int64{}
-		u.receiptMu.Unlock()
-		for conv, seq := range batch {
-			payload := protocol.ReceiptPayload{ConversationID: conv, UpToSequence: seq}
+		user.receiptMutex.Lock()
+		batch := user.pendingReceipt
+		user.pendingReceipt = map[int64]int64{}
+		user.receiptMutex.Unlock()
+		for conversationID, sequence := range batch {
+			payload := protocol.ReceiptPayload{ConversationID: conversationID, UpToSequence: sequence}
 			for _, kind := range []string{protocol.TypeMessageDelivered, protocol.TypeMessageRead} {
-				env, _ := protocol.NewEnvelope(kind, payload)
-				if err := u.write(env, nil); err != nil {
-					if !u.closing.Load() {
-						u.rec.Error("receipt_failed")
+				envelope, _ := protocol.NewEnvelope(kind, payload)
+				if failure := user.write(envelope, nil); failure != nil {
+					if !user.closing.Load() {
+						user.recorder.Error("receipt_failed")
 					}
 					return
 				}

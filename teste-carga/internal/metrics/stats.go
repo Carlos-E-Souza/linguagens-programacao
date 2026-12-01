@@ -21,25 +21,25 @@ type Latency struct {
 
 // Summarize calcula os percentis por índice sobre uma cópia ordenada.
 func Summarize(samples []time.Duration) Latency {
-	n := len(samples)
-	if n == 0 {
+	count := len(samples)
+	if count == 0 {
 		return Latency{}
 	}
 	sorted := slices.Clone(samples)
 	slices.Sort(sorted)
 
 	var total time.Duration
-	for _, d := range sorted {
-		total += d
+	for _, duration := range sorted {
+		total += duration
 	}
-	at := func(p float64) time.Duration { return sorted[int(float64(n-1)*p)] }
+	percentileAt := func(fraction float64) time.Duration { return sorted[int(float64(count-1)*fraction)] }
 	return Latency{
-		Count: n,
-		P50:   at(0.50),
-		P90:   at(0.90),
-		P95:   at(0.95),
-		P99:   at(0.99),
-		Max:   sorted[n-1],
-		Mean:  total / time.Duration(n),
+		Count: count,
+		P50:   percentileAt(0.50),
+		P90:   percentileAt(0.90),
+		P95:   percentileAt(0.95),
+		P99:   percentileAt(0.99),
+		Max:   sorted[count-1],
+		Mean:  total / time.Duration(count),
 	}
 }

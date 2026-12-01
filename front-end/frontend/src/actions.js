@@ -36,7 +36,7 @@ function listenToBackend() {
   bridge.on(EVENTS.messageUpdated, applyMessageUpdate);
   bridge.on(EVENTS.messageStatus, applyReceipt);
   bridge.on(EVENTS.messagesSynced, applySyncedMessages);
-  bridge.on(EVENTS.conversationRemoved, ({ conversation_id: id }) => removeConversation(id));
+  bridge.on(EVENTS.conversationRemoved, ({ conversation_id: conversationId }) => removeConversation(conversationId));
   bridge.on(EVENTS.presence, applyPresence);
   bridge.on(EVENTS.sessionExpired, () => resetToLogin('Sua sessão expirou. Entre novamente para continuar.'));
   // Voltar para a janela conta como ver a conversa aberta.
@@ -112,23 +112,23 @@ function upsertConversation(conversation) {
   if (conversation.id === store.get().activeConversationId && conversation.unread_count > 0) markActiveAsRead();
 }
 
-function removeConversation(id) {
-  rememberConversationChange({ type: 'removed', id });
+function removeConversation(conversationId) {
+  rememberConversationChange({ type: 'removed', id: conversationId });
   store.set((state) => {
-    const { [id]: _removed, ...messages } = state.messages;
+    const { [conversationId]: _removed, ...messages } = state.messages;
     return {
-      conversations: applyConversationChange(state.conversations, { type: 'removed', id }),
-      activeConversationId: state.activeConversationId === id ? null : state.activeConversationId,
+      conversations: applyConversationChange(state.conversations, { type: 'removed', id: conversationId }),
+      activeConversationId: state.activeConversationId === conversationId ? null : state.activeConversationId,
       messages,
     };
   });
 }
 
 /** Abre uma conversa e carrega as mensagens mais recentes, se ainda não carregadas. */
-export async function openConversation(id) {
-  if (store.get().activeConversationId === id) return;
-  store.set({ activeConversationId: id });
-  if (!messagesOf(store.get(), id).loaded) await loadPage(id, 0);
+export async function openConversation(conversationId) {
+  if (store.get().activeConversationId === conversationId) return;
+  store.set({ activeConversationId: conversationId });
+  if (!messagesOf(store.get(), conversationId).loaded) await loadPage(conversationId, 0);
   markActiveAsRead();
 }
 
@@ -137,56 +137,56 @@ export const loadDraft = (userId, conversationId) => bridge.loadDraft(userId, co
 export const saveDraft = (userId, conversationId, body) => bridge.saveDraft(userId, conversationId, body);
 
 /** Carrega a página anterior à mensagem mais antiga exibida (rolagem infinita para cima). */
-export async function loadOlderMessages(id) {
-  const page = messagesOf(store.get(), id);
+export async function loadOlderMessages(conversationId) {
+  const page = messagesOf(store.get(), conversationId);
   if (page.loading || !page.hasMore) return;
-  const oldest = page.items.find((m) => m.sequence > 0);
+  const oldest = page.items.find((message) => message.sequence > 0);
   if (!oldest) return;
-  await loadPage(id, oldest.sequence);
+  await loadPage(conversationId, oldest.sequence);
 }
 
-async function loadPage(id, before) {
-  store.set((state) => ({ messages: updateMessages(state, id, (page) => ({ ...page, loading: true, error: '' })) }));
+async function loadPage(conversationId, before) {
+  store.set((state) => ({ messages: updateMessages(state, conversationId, (page) => ({ ...page, loading: true, error: '' })) }));
   try {
-    const items = await bridge.loadMessages(id, before);
+    const items = await bridge.loadMessages(conversationId, before);
     store.set((state) => ({
-      messages: updateMessages(state, id, (page) => {
+      messages: updateMessages(state, conversationId, (page) => {
         const merged = mergeMessages(page.items, items);
-        const oldest = merged.find((m) => m.sequence > 0);
+        const oldest = merged.find((message) => message.sequence > 0);
         return { items: merged, loading: false, loaded: true, error: '', hasMore: Boolean(oldest && oldest.sequence > 1) };
       }),
     }));
   } catch (error) {
     store.set((state) => ({
-      messages: updateMessages(state, id, (page) => ({ ...page, loading: false, error: errorMessage(error) })),
+      messages: updateMessages(state, conversationId, (page) => ({ ...page, loading: false, error: errorMessage(error) })),
     }));
   }
 }
 
-function updateMessages(state, id, fn) {
-  return { ...state.messages, [id]: fn(messagesOf(state, id)) };
+function updateMessages(state, conversationId, updatePage) {
+  return { ...state.messages, [conversationId]: updatePage(messagesOf(state, conversationId)) };
 }
 
 /** Junta de uma vez as mensagens recuperadas após voltar a conexão. */
-function applySyncedMessages({ conversation_id: id, messages }) {
+function applySyncedMessages({ conversation_id: conversationId, messages }) {
   store.set((state) => ({
-    messages: updateMessages(state, id, (page) => ({
+    messages: updateMessages(state, conversationId, (page) => ({
       ...page,
       items: page.loaded ? mergeMessages(page.items, messages) : page.items,
     })),
   }));
-  if (id === store.get().activeConversationId) markActiveAsRead();
+  if (conversationId === store.get().activeConversationId) markActiveAsRead();
 }
 
 /** Mensagem recebida ao vivo. A prévia e as não lidas chegam em seguida por conversation:updated. */
 function applyIncomingMessage(message) {
-  const id = message.conversation_id;
+  const conversationId = message.conversation_id;
   store.set((state) => {
-    const page = messagesOf(state, id);
+    const page = messagesOf(state, conversationId);
     if (!page.loaded) return {};
-    return { messages: updateMessages(state, id, () => ({ ...page, items: mergeMessages(page.items, [message]) })) };
+    return { messages: updateMessages(state, conversationId, () => ({ ...page, items: mergeMessages(page.items, [message]) })) };
   });
-  if (id === store.get().activeConversationId) markActiveAsRead();
+  if (conversationId === store.get().activeConversationId) markActiveAsRead();
 }
 
 const STATUS_RANK = { sent: 1, delivered: 2, read: 3 };
@@ -195,18 +195,18 @@ const STATUS_RANK = { sent: 1, delivered: 2, read: 3 };
  * Entregue/lida das minhas mensagens até up_to_sequence. A camada Go já calcula a posição comum a todos os outros
  * membros, então em grupos o status só avança quando todos confirmaram.
  */
-function applyReceipt({ conversation_id: id, up_to_sequence: upTo, status }) {
-  const me = store.get().user?.id;
-  const promote = (m) =>
-    m.sender_id === me && m.sequence > 0 && m.sequence <= upTo && (STATUS_RANK[m.status] ?? 99) < STATUS_RANK[status]
-      ? { ...m, status }
-      : m;
+function applyReceipt({ conversation_id: conversationId, up_to_sequence: upTo, status }) {
+  const currentUserId = store.get().user?.id;
+  const promote = (message) =>
+    message.sender_id === currentUserId && message.sequence > 0 && message.sequence <= upTo && (STATUS_RANK[message.status] ?? 99) < STATUS_RANK[status]
+      ? { ...message, status }
+      : message;
   store.set((state) => {
-    const page = messagesOf(state, id);
+    const page = messagesOf(state, conversationId);
     if (!page.loaded) return {};
     const items = page.items.map(promote);
-    if (items.every((m, i) => m === page.items[i])) return {};
-    return { messages: updateMessages(state, id, () => ({ ...page, items })) };
+    if (items.every((message, index) => message === page.items[index])) return {};
+    return { messages: updateMessages(state, conversationId, () => ({ ...page, items })) };
   });
 }
 
@@ -227,17 +227,17 @@ const lastMarked = new Map();
  */
 export function markActiveAsRead() {
   const state = store.get();
-  const id = state.activeConversationId;
-  if (id == null || !document.hasFocus() || document.visibilityState !== 'visible') return;
-  const page = messagesOf(state, id);
+  const conversationId = state.activeConversationId;
+  if (conversationId == null || !document.hasFocus() || document.visibilityState !== 'visible') return;
+  const page = messagesOf(state, conversationId);
   if (!page.loaded) return;
-  const upTo = page.items.reduce((max, m) => Math.max(max, m.sequence || 0), 0);
+  const upTo = page.items.reduce((max, message) => Math.max(max, message.sequence || 0), 0);
   if (upTo === 0) return;
-  const unread = state.conversations.find((c) => c.id === id)?.unread_count ?? 0;
-  const last = lastMarked.get(id);
-  if (last && upTo <= last.upTo && (unread === 0 || Date.now() - last.at < MARK_READ_RETRY_MS)) return;
-  lastMarked.set(id, { upTo: Math.max(upTo, last?.upTo ?? 0), at: Date.now() });
-  bridge.markAsRead(id, upTo).catch((error) => console.error(errorMessage(error)));
+  const unread = state.conversations.find((conversation) => conversation.id === conversationId)?.unread_count ?? 0;
+  const lastMark = lastMarked.get(conversationId);
+  if (lastMark && upTo <= lastMark.upTo && (unread === 0 || Date.now() - lastMark.at < MARK_READ_RETRY_MS)) return;
+  lastMarked.set(conversationId, { upTo: Math.max(upTo, lastMark?.upTo ?? 0), at: Date.now() });
+  bridge.markAsRead(conversationId, upTo).catch((error) => console.error(errorMessage(error)));
 }
 
 // ACKs que chegam antes de a chamada SendMessage terminar (a fila envia na hora). Aplicados quando a mensagem
@@ -272,7 +272,7 @@ export async function retryMessage(clientId) {
 /** ACK (sent) ou falha definitiva (failed) de uma mensagem enviada. */
 function applyMessageUpdate(update) {
   const page = messagesOf(store.get(), update.conversation_id);
-  const known = page.items.some((m) => m.client_id === update.client_id);
+  const known = page.items.some((message) => message.client_id === update.client_id);
   if (!known) {
     // Página aberta mas mensagem ainda não chegou ao store: é um ACK adiantado. Sem página carregada, o cache da
     // camada Go já tem o estado certo para quando ela for aberta.
@@ -285,15 +285,15 @@ function applyMessageUpdate(update) {
 /** Insere ou atualiza uma mensagem própria na página da conversa e na prévia da lista. */
 function putOwnMessage(message) {
   store.set((state) => {
-    const id = message.conversation_id;
-    const messages = updateMessages(state, id, (page) => ({ ...page, items: mergeMessages(page.items, [message]) }));
+    const conversationId = message.conversation_id;
+    const messages = updateMessages(state, conversationId, (page) => ({ ...page, items: mergeMessages(page.items, [message]) }));
     const conversations = state.conversations.map((conversation) => {
-      if (conversation.id !== id) return conversation;
-      const last = conversation.last_message;
+      if (conversation.id !== conversationId) return conversation;
+      const lastMessage = conversation.last_message;
       // A prévia acompanha a mensagem nova, ou a atualização da mensagem que já é a última.
-      if (last && last.client_id === message.client_id) return { ...conversation, last_message: mergeMessage(last, message) };
-      if (last && message.status !== 'pending') return conversation;
-      return { ...conversation, last_message: messages[id].items.at(-1) ?? message };
+      if (lastMessage && lastMessage.client_id === message.client_id) return { ...conversation, last_message: mergeMessage(lastMessage, message) };
+      if (lastMessage && message.status !== 'pending') return conversation;
+      return { ...conversation, last_message: messages[conversationId].items.at(-1) ?? message };
     });
     return { messages, conversations: sortConversations(conversations) };
   });

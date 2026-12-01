@@ -14,7 +14,7 @@ var assets embed.FS
 func main() {
 	app := NewApp()
 
-	err := wails.Run(&options.App{
+	failure := wails.Run(&options.App{
 		Title:     "Chat",
 		Width:     1100,
 		Height:    720,
@@ -32,7 +32,7 @@ func main() {
 		},
 	})
 
-	if err != nil {
-		println("Erro:", err.Error())
+	if failure != nil {
+		println("Erro:", failure.Error())
 	}
 }

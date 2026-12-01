@@ -28,28 +28,28 @@ const userColumns = `id, username, display_name, password_hash, created_at`
 //
 // A restrição UNIQUE em username é o que de fato garante a unicidade:
 // checar antes com um SELECT geraria corrida com um cadastro simultâneo.
-func (s *Store) CreateUser(ctx context.Context, username, displayName, passwordHash string) (models.User, error) {
+func (store *Store) CreateUser(requestContext context.Context, username, displayName, passwordHash string) (models.User, error) {
 	const query = `
 		INSERT INTO users (username, display_name, password_hash, created_at)
 		VALUES (?, ?, ?, ?)`
 
 	now := time.Now().UTC()
 
-	result, err := s.db.ExecContext(ctx, query, username, displayName, passwordHash, now)
-	if err != nil {
-		if isUniqueViolation(err) {
+	result, failure := store.database.ExecContext(requestContext, query, username, displayName, passwordHash, now)
+	if failure != nil {
+		if isUniqueViolation(failure) {
 			return models.User{}, fmt.Errorf("create user %q: %w", username, ErrConflict)
 		}
-		return models.User{}, fmt.Errorf("create user %q: %w", username, err)
+		return models.User{}, fmt.Errorf("create user %q: %w", username, failure)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return models.User{}, fmt.Errorf("create user %q: read last insert id: %w", username, err)
+	userID, failure := result.LastInsertId()
+	if failure != nil {
+		return models.User{}, fmt.Errorf("create user %q: read last insert id: %w", username, failure)
 	}
 
 	return models.User{
-		ID:           id,
+		ID:           userID,
 		Username:     username,
 		DisplayName:  displayName,
 		PasswordHash: passwordHash,
@@ -58,16 +58,16 @@ func (s *Store) CreateUser(ctx context.Context, username, displayName, passwordH
 }
 
 // GetUserByID busca uma conta pela chave primária.
-func (s *Store) GetUserByID(ctx context.Context, id int64) (models.User, error) {
+func (store *Store) GetUserByID(requestContext context.Context, userID int64) (models.User, error) {
 	query := `SELECT ` + userColumns + ` FROM users WHERE id = ?`
-	return scanUser(s.db.QueryRowContext(ctx, query, id))
+	return scanUser(store.database.QueryRowContext(requestContext, query, userID))
 }
 
 // GetUserByUsername busca uma conta pelo username único. Usado pelo
 // handler de login, que precisa do hash da senha.
-func (s *Store) GetUserByUsername(ctx context.Context, username string) (models.User, error) {
+func (store *Store) GetUserByUsername(requestContext context.Context, username string) (models.User, error) {
 	query := `SELECT ` + userColumns + ` FROM users WHERE username = ?`
-	return scanUser(s.db.QueryRowContext(ctx, query, username))
+	return scanUser(store.database.QueryRowContext(requestContext, query, username))
 }
 
 // SearchUsers encontra contas cujo username ou nome de exibição contém o
@@ -76,7 +76,7 @@ func (s *Store) GetUserByUsername(ctx context.Context, username string) (models.
 //
 // LIMIT é parametrizado, e não interpolado: o valor vem de uma requisição,
 // e montar SQL com strings é como começam os bugs de injeção.
-func (s *Store) SearchUsers(ctx context.Context, term string, excludeID int64, limit int) ([]models.User, error) {
+func (store *Store) SearchUsers(requestContext context.Context, term string, excludeID int64, limit int) ([]models.User, error) {
 	// LIKE trata % e _ como curingas, então eles são escapados para manter
 	// a busca literal.
 	pattern := "%" + escapeLike(term) + "%"
@@ -89,22 +89,22 @@ func (s *Store) SearchUsers(ctx context.Context, term string, excludeID int64, l
 		ORDER BY username
 		LIMIT ?`
 
-	rows, err := s.db.QueryContext(ctx, query, excludeID, pattern, pattern, limit)
-	if err != nil {
-		return nil, fmt.Errorf("search users: %w", err)
+	rows, failure := store.database.QueryContext(requestContext, query, excludeID, pattern, pattern, limit)
+	if failure != nil {
+		return nil, fmt.Errorf("search users: %w", failure)
 	}
 	defer rows.Close()
 
 	users := make([]models.User, 0, limit)
 	for rows.Next() {
-		user, err := scanUser(rows)
-		if err != nil {
-			return nil, err
+		user, failure := scanUser(rows)
+		if failure != nil {
+			return nil, failure
 		}
 		users = append(users, user)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("search users: %w", err)
+	if failure := rows.Err(); failure != nil {
+		return nil, fmt.Errorf("search users: %w", failure)
 	}
 
 	return users, nil
@@ -114,21 +114,21 @@ func (s *Store) SearchUsers(ctx context.Context, term string, excludeID int64, l
 // permite que um único helper de scan sirva consultas de uma ou de várias
 // linhas.
 type rowScanner interface {
-	Scan(dest ...any) error
+	Scan(destinations ...any) error
 }
 
 // scanUser lê uma linha de usuário e converte sql.ErrNoRows em ErrNotFound,
 // para que quem chama nunca precise importar database/sql para tratar uma
 // linha ausente.
-func scanUser(row rowScanner) (models.User, error) {
+func scanUser(scanner rowScanner) (models.User, error) {
 	var user models.User
 
-	err := row.Scan(&user.ID, &user.Username, &user.DisplayName, &user.PasswordHash, &user.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	failure := scanner.Scan(&user.ID, &user.Username, &user.DisplayName, &user.PasswordHash, &user.CreatedAt)
+	if errors.Is(failure, sql.ErrNoRows) {
 		return models.User{}, ErrNotFound
 	}
-	if err != nil {
-		return models.User{}, fmt.Errorf("scan user: %w", err)
+	if failure != nil {
+		return models.User{}, fmt.Errorf("scan user: %w", failure)
 	}
 
 	return user, nil

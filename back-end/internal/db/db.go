@@ -17,12 +17,12 @@ import (
 // surpreenderia quem vem de outro banco: o WAL deixa os leitores seguirem
 // enquanto um escritor segura a trava, e foreign_keys=ON é o que de fato
 // faz valer as cláusulas REFERENCES do schema.
-func Open(ctx context.Context, path string) (*sql.DB, error) {
-	dsn := buildDSN(path)
+func Open(requestContext context.Context, path string) (*sql.DB, error) {
+	dataSourceName := buildDSN(path)
 
-	handle, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open sqlite database: %w", err)
+	handle, failure := sql.Open("sqlite", dataSourceName)
+	if failure != nil {
+		return nil, fmt.Errorf("open sqlite database: %w", failure)
 	}
 
 	// O SQLite serializa as escritas, então um pool grande só gera
@@ -33,9 +33,9 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 
 	// Ping confere que o arquivo está acessível agora, em vez de deixar a
 	// primeira consulta falhar depois num ponto sem relação.
-	if err := handle.PingContext(ctx); err != nil {
+	if failure := handle.PingContext(requestContext); failure != nil {
 		handle.Close()
-		return nil, fmt.Errorf("ping sqlite database: %w", err)
+		return nil, fmt.Errorf("ping sqlite database: %w", failure)
 	}
 
 	return handle, nil

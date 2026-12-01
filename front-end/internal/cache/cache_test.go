@@ -9,219 +9,219 @@ import (
 	"github.com/Carlos-E-Souza/linguagens-programacao/front-end/internal/api"
 )
 
-func openTest(t *testing.T) *Cache {
-	t.Helper()
-	c, err := Open(filepath.Join(t.TempDir(), "teste.db"))
-	if err != nil {
-		t.Fatal(err)
+func openTest(test *testing.T) *Cache {
+	test.Helper()
+	localCache, failure := Open(filepath.Join(test.TempDir(), "teste.db"))
+	if failure != nil {
+		test.Fatal(failure)
 	}
-	t.Cleanup(func() { c.Close() })
-	return c
+	test.Cleanup(func() { localCache.Close() })
+	return localCache
 }
 
 var base = time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
 
-func message(conv, seq, sender int64, clientID string) api.Message {
+func newTestMessage(conversationID, sequence, senderID int64, clientID string) api.Message {
 	return api.Message{
-		ID: seq * 10, ConversationID: conv, Sequence: seq, SenderID: sender, ClientID: clientID,
-		Body: "msg " + clientID, CreatedAt: base.Add(time.Duration(seq) * time.Minute),
+		ID: sequence * 10, ConversationID: conversationID, Sequence: sequence, SenderID: senderID, ClientID: clientID,
+		Body: "msg " + clientID, CreatedAt: base.Add(time.Duration(sequence) * time.Minute),
 	}
 }
 
-func TestSessionRoundTripAndClear(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "ana.db")
-	c, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
+func TestSessionRoundTripAndClear(test *testing.T) {
+	requestContext := context.Background()
+	path := filepath.Join(test.TempDir(), "ana.db")
+	localCache, failure := Open(path)
+	if failure != nil {
+		test.Fatal(failure)
 	}
 	user := api.User{ID: 1, Username: "ana", DisplayName: "Ana"}
-	if err := c.SaveSession(ctx, "tok", user); err != nil {
-		t.Fatal(err)
+	if failure := localCache.SaveSession(requestContext, "tok", user); failure != nil {
+		test.Fatal(failure)
 	}
-	c.Close()
+	localCache.Close()
 
 	// Reabrir o banco mantém a sessão.
-	c, err = Open(path)
-	if err != nil {
-		t.Fatal(err)
+	localCache, failure = Open(path)
+	if failure != nil {
+		test.Fatal(failure)
 	}
-	defer c.Close()
-	token, got, ok, err := c.LoadSession(ctx)
-	if err != nil || !ok || token != "tok" || got != user {
-		t.Fatalf("sessão = %q %+v %v %v", token, got, ok, err)
+	defer localCache.Close()
+	token, got, found, failure := localCache.LoadSession(requestContext)
+	if failure != nil || !found || token != "tok" || got != user {
+		test.Fatalf("sessão = %q %+v %v %v", token, got, found, failure)
 	}
 
-	if err := c.ClearSession(ctx); err != nil {
-		t.Fatal(err)
+	if failure := localCache.ClearSession(requestContext); failure != nil {
+		test.Fatal(failure)
 	}
-	if _, _, ok, _ := c.LoadSession(ctx); ok {
-		t.Fatal("sessão deveria ter sido apagada")
+	if _, _, found, _ := localCache.LoadSession(requestContext); found {
+		test.Fatal("sessão deveria ter sido apagada")
 	}
 }
 
-func TestConversationsOrderedByActivityWithMembersAndLastMessage(t *testing.T) {
-	ctx := context.Background()
-	c := openTest(t)
-	last := message(1, 3, 2, "c")
-	err := c.SaveConversations(ctx, []api.Conversation{
+func TestConversationsOrderedByActivityWithMembersAndLastMessage(test *testing.T) {
+	requestContext := context.Background()
+	localCache := openTest(test)
+	last := newTestMessage(1, 3, 2, "c")
+	failure := localCache.SaveConversations(requestContext, []api.Conversation{
 		{ID: 1, Type: api.ConversationDirect, CreatedAt: base, LastSequence: 3, LastMessage: &last,
 			Members: []api.Member{{UserID: 1, DisplayName: "Ana"}, {UserID: 2, DisplayName: "Bruno", Online: true}}},
 		{ID: 2, Type: api.ConversationGroup, Name: "Equipe", CreatedAt: base.Add(time.Hour)},
 	})
-	if err != nil {
-		t.Fatal(err)
+	if failure != nil {
+		test.Fatal(failure)
 	}
 
-	got, err := c.ListConversations(ctx)
-	if err != nil {
-		t.Fatal(err)
+	got, failure := localCache.ListConversations(requestContext)
+	if failure != nil {
+		test.Fatal(failure)
 	}
 	if len(got) != 2 || got[0].ID != 2 || got[1].ID != 1 {
-		t.Fatalf("ordem inesperada: %+v", got)
+		test.Fatalf("ordem inesperada: %+v", got)
 	}
 	if len(got[1].Members) != 2 || !got[1].Members[1].Online {
-		t.Errorf("membros = %+v", got[1].Members)
+		test.Errorf("membros = %+v", got[1].Members)
 	}
 	if got[1].LastMessage == nil || got[1].LastMessage.ClientID != "c" {
-		t.Errorf("última mensagem = %+v", got[1].LastMessage)
+		test.Errorf("última mensagem = %+v", got[1].LastMessage)
 	}
 
 	// Uma mensagem nova em 1 a coloca no topo.
-	if err := c.SaveMessages(ctx, []api.Message{message(1, 90, 2, "d")}); err != nil {
-		t.Fatal(err)
+	if failure := localCache.SaveMessages(requestContext, []api.Message{newTestMessage(1, 90, 2, "d")}); failure != nil {
+		test.Fatal(failure)
 	}
-	got, _ = c.ListConversations(ctx)
+	got, _ = localCache.ListConversations(requestContext)
 	if got[0].ID != 1 || got[0].LastSequence != 90 {
-		t.Fatalf("conversa 1 deveria estar no topo com sequência 90: %+v", got[0])
+		test.Fatalf("conversa 1 deveria estar no topo com sequência 90: %+v", got[0])
 	}
 }
 
-func TestReplaceConversationsRemovesMissing(t *testing.T) {
-	ctx := context.Background()
-	c := openTest(t)
-	c.SaveConversations(ctx, []api.Conversation{{ID: 1, Type: "direct"}, {ID: 2, Type: "group"}})
-	c.SaveMessages(ctx, []api.Message{message(2, 1, 1, "a")})
+func TestReplaceConversationsRemovesMissing(test *testing.T) {
+	requestContext := context.Background()
+	localCache := openTest(test)
+	localCache.SaveConversations(requestContext, []api.Conversation{{ID: 1, Type: "direct"}, {ID: 2, Type: "group"}})
+	localCache.SaveMessages(requestContext, []api.Message{newTestMessage(2, 1, 1, "a")})
 
-	removed, err := c.ReplaceConversations(ctx, []api.Conversation{{ID: 1, Type: "direct"}})
-	if err != nil {
-		t.Fatal(err)
+	removed, failure := localCache.ReplaceConversations(requestContext, []api.Conversation{{ID: 1, Type: "direct"}})
+	if failure != nil {
+		test.Fatal(failure)
 	}
 	if len(removed) != 1 || removed[0] != 2 {
-		t.Fatalf("removidas = %v", removed)
+		test.Fatalf("removidas = %v", removed)
 	}
-	if msgs, _ := c.ListMessages(ctx, 2, 0, 10); len(msgs) != 0 {
-		t.Errorf("mensagens da conversa removida deveriam sumir: %+v", msgs)
+	if messages, _ := localCache.ListMessages(requestContext, 2, 0, 10); len(messages) != 0 {
+		test.Errorf("mensagens da conversa removida deveriam sumir: %+v", messages)
 	}
 }
 
-func TestMessagesPaginationAndPendingAtEnd(t *testing.T) {
-	ctx := context.Background()
-	c := openTest(t)
-	c.SaveConversations(ctx, []api.Conversation{{ID: 1, Type: "direct"}})
-	var msgs []api.Message
-	for seq := int64(1); seq <= 5; seq++ {
-		msgs = append(msgs, message(1, seq, 2, string(rune('a'+seq))))
+func TestMessagesPaginationAndPendingAtEnd(test *testing.T) {
+	requestContext := context.Background()
+	localCache := openTest(test)
+	localCache.SaveConversations(requestContext, []api.Conversation{{ID: 1, Type: "direct"}})
+	var messages []api.Message
+	for sequence := int64(1); sequence <= 5; sequence++ {
+		messages = append(messages, newTestMessage(1, sequence, 2, string(rune('a'+sequence))))
 	}
 	pending := api.Message{ConversationID: 1, SenderID: 1, ClientID: "p", Body: "pendente",
 		CreatedAt: base, Status: api.StatusPending}
-	msgs = append(msgs, pending)
-	if err := c.SaveMessages(ctx, msgs); err != nil {
-		t.Fatal(err)
+	messages = append(messages, pending)
+	if failure := localCache.SaveMessages(requestContext, messages); failure != nil {
+		test.Fatal(failure)
 	}
 
-	latest, _ := c.ListMessages(ctx, 1, 0, 3)
+	latest, _ := localCache.ListMessages(requestContext, 1, 0, 3)
 	if len(latest) != 3 || latest[0].Sequence != 4 || latest[1].Sequence != 5 || latest[2].ClientID != "p" {
-		t.Fatalf("mais recentes = %+v", latest)
+		test.Fatalf("mais recentes = %+v", latest)
 	}
-	older, _ := c.ListMessages(ctx, 1, 4, 10)
+	older, _ := localCache.ListMessages(requestContext, 1, 4, 10)
 	if len(older) != 3 || older[0].Sequence != 1 || older[2].Sequence != 3 {
-		t.Fatalf("página anterior = %+v", older)
+		test.Fatalf("página anterior = %+v", older)
 	}
-	if seq, _ := c.LastSequence(ctx, 1); seq != 5 {
-		t.Errorf("LastSequence = %d", seq)
+	if sequence, _ := localCache.LastSequence(requestContext, 1); sequence != 5 {
+		test.Errorf("LastSequence = %d", sequence)
 	}
 }
 
-func TestUpsertByClientIDCompletesPendingWithoutDuplicates(t *testing.T) {
-	ctx := context.Background()
-	c := openTest(t)
-	c.SaveConversations(ctx, []api.Conversation{{ID: 1, Type: "direct"}})
+func TestUpsertByClientIDCompletesPendingWithoutDuplicates(test *testing.T) {
+	requestContext := context.Background()
+	localCache := openTest(test)
+	localCache.SaveConversations(requestContext, []api.Conversation{{ID: 1, Type: "direct"}})
 	pending := api.Message{ConversationID: 1, SenderID: 1, ClientID: "x", Body: "oi", CreatedAt: base,
 		Status: api.StatusPending}
-	c.SaveMessages(ctx, []api.Message{pending})
+	localCache.SaveMessages(requestContext, []api.Message{pending})
 
 	// O ACK/histórico traz id e sequência para o mesmo client_id.
 	acked := pending
 	acked.ID, acked.Sequence, acked.Status = 99, 7, api.StatusSent
-	c.SaveMessages(ctx, []api.Message{acked})
-	c.UpdateStatus(ctx, "x", api.StatusRead)
+	localCache.SaveMessages(requestContext, []api.Message{acked})
+	localCache.UpdateStatus(requestContext, "x", api.StatusRead)
 
 	// Rever a mensagem no histórico (status sent) não pode rebaixar "read".
-	c.SaveMessages(ctx, []api.Message{acked})
+	localCache.SaveMessages(requestContext, []api.Message{acked})
 
-	got, _ := c.ListMessages(ctx, 1, 0, 10)
+	got, _ := localCache.ListMessages(requestContext, 1, 0, 10)
 	if len(got) != 1 {
-		t.Fatalf("esperava 1 mensagem, veio %d: %+v", len(got), got)
+		test.Fatalf("esperava 1 mensagem, veio %d: %+v", len(got), got)
 	}
 	if got[0].ID != 99 || got[0].Sequence != 7 || got[0].Status != api.StatusRead {
-		t.Errorf("mensagem = %+v", got[0])
+		test.Errorf("mensagem = %+v", got[0])
 	}
 }
 
-func TestLastUserFile(t *testing.T) {
-	dir := t.TempDir()
-	if u, err := LoadLastUser(dir); err != nil || u != "" {
-		t.Fatalf("sem arquivo: %q %v", u, err)
+func TestLastUserFile(test *testing.T) {
+	directory := test.TempDir()
+	if username, failure := LoadLastUser(directory); failure != nil || username != "" {
+		test.Fatalf("sem arquivo: %q %v", username, failure)
 	}
-	SaveLastUser(dir, "ana")
-	if u, _ := LoadLastUser(dir); u != "ana" {
-		t.Fatalf("último usuário = %q", u)
+	SaveLastUser(directory, "ana")
+	if username, _ := LoadLastUser(directory); username != "ana" {
+		test.Fatalf("último usuário = %q", username)
 	}
-	ClearLastUser(dir)
-	if u, _ := LoadLastUser(dir); u != "" {
-		t.Fatalf("deveria estar vazio: %q", u)
+	ClearLastUser(directory)
+	if username, _ := LoadLastUser(directory); username != "" {
+		test.Fatalf("deveria estar vazio: %q", username)
 	}
-	if got := PathFor(dir, "../Ana"); got != filepath.Join(dir, "___ana.db") {
-		t.Errorf("PathFor não sanitizou: %s", got)
+	if got := PathFor(directory, "../Ana"); got != filepath.Join(directory, "___ana.db") {
+		test.Errorf("PathFor não sanitizou: %s", got)
 	}
 }
 
-func TestAckMessageAndRetryAfterFailure(t *testing.T) {
-	ctx := context.Background()
-	c := openTest(t)
-	c.SaveConversations(ctx, []api.Conversation{{ID: 1, Type: "direct", CreatedAt: base}})
-	msg := api.Message{ClientID: "x", ConversationID: 1, SenderID: 1, Body: "oi", CreatedAt: base}
-	if err := c.EnqueueSend(ctx, msg); err != nil {
-		t.Fatal(err)
+func TestAckMessageAndRetryAfterFailure(test *testing.T) {
+	requestContext := context.Background()
+	localCache := openTest(test)
+	localCache.SaveConversations(requestContext, []api.Conversation{{ID: 1, Type: "direct", CreatedAt: base}})
+	message := api.Message{ClientID: "x", ConversationID: 1, SenderID: 1, Body: "oi", CreatedAt: base}
+	if failure := localCache.EnqueueSend(requestContext, message); failure != nil {
+		test.Fatal(failure)
 	}
 
-	acked, ok, err := c.AckMessage(ctx, "x", 99, 4, base.Add(time.Minute))
-	if err != nil || !ok {
-		t.Fatalf("AckMessage = %v %v", ok, err)
+	acked, found, failure := localCache.AckMessage(requestContext, "x", 99, 4, base.Add(time.Minute))
+	if failure != nil || !found {
+		test.Fatalf("AckMessage = %v %v", found, failure)
 	}
 	if acked.ID != 99 || acked.Sequence != 4 || acked.Status != api.StatusSent || !acked.CreatedAt.Equal(base.Add(time.Minute)) {
-		t.Fatalf("mensagem após ACK = %+v", acked)
+		test.Fatalf("mensagem após ACK = %+v", acked)
 	}
-	if conv, _, _ := c.GetConversation(ctx, 1); conv.LastSequence != 4 {
-		t.Errorf("last_sequence = %d", conv.LastSequence)
+	if conversation, _, _ := localCache.GetConversation(requestContext, 1); conversation.LastSequence != 4 {
+		test.Errorf("last_sequence = %d", conversation.LastSequence)
 	}
-	if _, ok, _ := c.AckMessage(ctx, "inexistente", 1, 1, base); ok {
-		t.Error("ACK de mensagem desconhecida não deveria afetar nada")
+	if _, found, _ := localCache.AckMessage(requestContext, "inexistente", 1, 1, base); found {
+		test.Error("ACK de mensagem desconhecida não deveria afetar nada")
 	}
 
 	// Falha e nova tentativa: volta para pending e para a fila.
-	c.UpdateStatus(ctx, "y", api.StatusFailed)
+	localCache.UpdateStatus(requestContext, "y", api.StatusFailed)
 	failed := api.Message{ClientID: "y", ConversationID: 1, SenderID: 1, Body: "de novo", CreatedAt: base}
-	c.EnqueueSend(ctx, failed)
-	c.RemoveSend(ctx, "y")
-	c.UpdateStatus(ctx, "y", api.StatusFailed)
-	if err := c.EnqueueSend(ctx, failed); err != nil {
-		t.Fatal(err)
+	localCache.EnqueueSend(requestContext, failed)
+	localCache.RemoveSend(requestContext, "y")
+	localCache.UpdateStatus(requestContext, "y", api.StatusFailed)
+	if failure := localCache.EnqueueSend(requestContext, failed); failure != nil {
+		test.Fatal(failure)
 	}
-	got, _, _ := c.GetMessage(ctx, "y")
-	pending, _ := c.PendingSends(ctx)
+	got, _, _ := localCache.GetMessage(requestContext, "y")
+	pending, _ := localCache.PendingSends(requestContext)
 	if got.Status != api.StatusPending || len(pending) != 2 || pending[1].ClientID != "y" {
-		t.Fatalf("após nova tentativa: status %s, fila %+v", got.Status, pending)
+		test.Fatalf("após nova tentativa: status %s, fila %+v", got.Status, pending)
 	}
 }

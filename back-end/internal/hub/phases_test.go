@@ -17,12 +17,12 @@ import (
 // TestReceiptsAreBroadcastOnceAndPersisted cobre a Fase 7: uma confirmação
 // de entrega ou leitura chega aos outros membros exatamente uma vez e move
 // a marca do membro no banco.
-func TestReceiptsAreBroadcastOnceAndPersisted(t *testing.T) {
-	f := newHubFixture(t)
-	alice, bob, conv := f.createUsers(t)
+func TestReceiptsAreBroadcastOnceAndPersisted(test *testing.T) {
+	fixture := newHubFixture(test)
+	alice, bob, conversation := fixture.createUsers(test)
 
-	aliceClient := f.addClient(alice.ID)
-	bobClient := f.addClient(bob.ID)
+	aliceClient := fixture.addClient(alice.ID)
+	bobClient := fixture.addClient(bob.ID)
 
 	cases := []struct {
 		kind   string
@@ -32,107 +32,107 @@ func TestReceiptsAreBroadcastOnceAndPersisted(t *testing.T) {
 		{ws.TypeMessageRead, models.StatusRead},
 	}
 
-	for i, tc := range cases {
-		upTo := int64(i + 1)
-		f.submit(bobClient, mustEnvelope(tc.kind, ws.ReadReceiptPayload{
-			ConversationID: conv.ID, UpToSequence: upTo,
+	for index, testCase := range cases {
+		upTo := int64(index + 1)
+		fixture.submit(bobClient, mustEnvelope(testCase.kind, ws.ReadReceiptPayload{
+			ConversationID: conversation.ID, UpToSequence: upTo,
 		}))
 
-		frame := waitForType(t, aliceClient, ws.TypeMessageStatus, 2*time.Second)
+		frame := waitForType(test, aliceClient, ws.TypeMessageStatus, 2*time.Second)
 
 		var status ws.StatusPayload
-		if err := json.Unmarshal(mustData(t, frame), &status); err != nil {
-			t.Fatalf("decode message.status: %v", err)
+		if failure := json.Unmarshal(mustDecodeData(test, frame), &status); failure != nil {
+			test.Fatalf("decode message.status: %v", failure)
 		}
-		if status.UserID != bob.ID || status.UpToSequence != upTo || status.Status != tc.status {
-			t.Errorf("%s: got %+v", tc.kind, status)
+		if status.UserID != bob.ID || status.UpToSequence != upTo || status.Status != testCase.status {
+			test.Errorf("%s: got %+v", testCase.kind, status)
 		}
 
 		// Uma segunda cópia do mesmo status é a duplicata contra a qual
 		// este teste protege.
 		for _, extra := range aliceClient.drain(300 * time.Millisecond) {
-			if decodeType(t, extra) == ws.TypeMessageStatus {
-				t.Errorf("%s: message.status was delivered more than once", tc.kind)
+			if decodeType(test, extra) == ws.TypeMessageStatus {
+				test.Errorf("%s: message.status was delivered more than once", testCase.kind)
 			}
 		}
 
 		// Quem enviou a confirmação não pode recebê-la de volta.
-		if _, ok := bobClient.claim(ws.TypeMessageStatus); ok {
-			t.Errorf("%s: the member who confirmed received their own status", tc.kind)
+		if _, found := bobClient.claim(ws.TypeMessageStatus); found {
+			test.Errorf("%s: the member who confirmed received their own status", testCase.kind)
 		}
 	}
 
 	// A gravação da marca é assíncrona, então consulta até aparecer.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		members, err := f.store.ListMembers(context.Background(), conv.ID)
-		if err != nil {
-			t.Fatalf("ListMembers() failed: %v", err)
+		members, failure := fixture.store.ListMembers(context.Background(), conversation.ID)
+		if failure != nil {
+			test.Fatalf("ListMembers() failed: %v", failure)
 		}
-		for _, m := range members {
-			if m.UserID == bob.ID && m.LastDelivered == 2 && m.LastRead == 2 {
+		for _, member := range members {
+			if member.UserID == bob.ID && member.LastDelivered == 2 && member.LastRead == 2 {
 				return
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Error("bob's watermarks were not persisted (want last_delivered=2, last_read=2)")
+	test.Error("bob's watermarks were not persisted (want last_delivered=2, last_read=2)")
 }
 
 // TestConcurrentSendsGetUniqueOrderedSequences cobre a Fase 5: muitas
 // conexões enviando ao mesmo tempo para uma conversa ainda produzem as
 // sequences 1..N sem buraco e sem repetição.
-func TestConcurrentSendsGetUniqueOrderedSequences(t *testing.T) {
-	f := newHubFixture(t)
-	alice, bob, conv := f.createUsers(t)
+func TestConcurrentSendsGetUniqueOrderedSequences(test *testing.T) {
+	fixture := newHubFixture(test)
+	alice, bob, conversation := fixture.createUsers(test)
 
 	const perClient = 10
 	senders := []*fakeClient{
-		f.addClient(alice.ID),
-		f.addClient(alice.ID),
-		f.addClient(bob.ID),
+		fixture.addClient(alice.ID),
+		fixture.addClient(alice.ID),
+		fixture.addClient(bob.ID),
 	}
 
-	var wg sync.WaitGroup
-	errs := make(chan error, len(senders)*perClient)
-	for ci, c := range senders {
-		wg.Add(1)
-		go func(ci int, c *fakeClient) {
-			defer wg.Done()
-			for i := 0; i < perClient; i++ {
-				env := mustEnvelope(ws.TypeMessageSend, ws.SendPayload{
-					ClientID:       fmt.Sprintf("conc-%d-%d", ci, i),
-					ConversationID: conv.ID,
+	var waitGroup sync.WaitGroup
+	errorChannel := make(chan error, len(senders)*perClient)
+	for senderIndex, client := range senders {
+		waitGroup.Add(1)
+		go func(senderIndex int, client *fakeClient) {
+			defer waitGroup.Done()
+			for index := 0; index < perClient; index++ {
+				envelope := mustEnvelope(ws.TypeMessageSend, ws.SendPayload{
+					ClientID:       fmt.Sprintf("conc-%d-%d", senderIndex, index),
+					ConversationID: conversation.ID,
 					Body:           "concurrent",
 				})
-				if err := f.hub.Submit(f.ctx, c.Client, env, 0); err != nil {
-					errs <- err
+				if failure := fixture.hub.Submit(fixture.fixtureContext, client.Client, envelope, 0); failure != nil {
+					errorChannel <- failure
 				}
 			}
-		}(ci, c)
+		}(senderIndex, client)
 	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Fatalf("Submit() failed: %v", err)
+	waitGroup.Wait()
+	close(errorChannel)
+	for failure := range errorChannel {
+		test.Fatalf("Submit() failed: %v", failure)
 	}
 
 	var sequences []int64
-	for _, c := range senders {
-		for i := 0; i < perClient; i++ {
-			frame := waitForType(t, c, ws.TypeMessageAck, 3*time.Second)
+	for _, client := range senders {
+		for index := 0; index < perClient; index++ {
+			frame := waitForType(test, client, ws.TypeMessageAck, 3*time.Second)
 			var ack ws.AckPayload
-			if err := json.Unmarshal(mustData(t, frame), &ack); err != nil {
-				t.Fatalf("decode ack: %v", err)
+			if failure := json.Unmarshal(mustDecodeData(test, frame), &ack); failure != nil {
+				test.Fatalf("decode ack: %v", failure)
 			}
 			sequences = append(sequences, ack.Sequence)
 		}
 	}
 
-	sort.Slice(sequences, func(i, j int) bool { return sequences[i] < sequences[j] })
-	for i, seq := range sequences {
-		if want := int64(i + 1); seq != want {
-			t.Fatalf("sequences are not 1..%d without gaps or repeats: %v", len(senders)*perClient, sequences)
+	sort.Slice(sequences, func(left, right int) bool { return sequences[left] < sequences[right] })
+	for index, sequence := range sequences {
+		if want := int64(index + 1); sequence != want {
+			test.Fatalf("sequences are not 1..%d without gaps or repeats: %v", len(senders)*perClient, sequences)
 		}
 	}
 }
@@ -140,71 +140,71 @@ func TestConcurrentSendsGetUniqueOrderedSequences(t *testing.T) {
 // TestReconnectSyncDeliversMissedMessagesOnce cobre a Fase 8: um membro
 // que viu a mensagem 1, ficou offline e voltou recebe exatamente as
 // mensagens depois da 1, em ordem, e então sync.end.
-func TestReconnectSyncDeliversMissedMessagesOnce(t *testing.T) {
-	f := newHubFixture(t)
-	alice, bob, conv := f.createUsers(t)
+func TestReconnectSyncDeliversMissedMessagesOnce(test *testing.T) {
+	fixture := newHubFixture(test)
+	alice, bob, conversation := fixture.createUsers(test)
 
-	aliceClient := f.addClient(alice.ID)
-	bobClient := f.addClient(bob.ID)
+	aliceClient := fixture.addClient(alice.ID)
+	bobClient := fixture.addClient(bob.ID)
 
-	send := func(n int) {
-		f.submit(aliceClient, mustEnvelope(ws.TypeMessageSend, ws.SendPayload{
-			ClientID:       fmt.Sprintf("reconnect-%d", n),
-			ConversationID: conv.ID,
-			Body:           fmt.Sprintf("message %d", n),
+	send := func(count int) {
+		fixture.submit(aliceClient, mustEnvelope(ws.TypeMessageSend, ws.SendPayload{
+			ClientID:       fmt.Sprintf("reconnect-%d", count),
+			ConversationID: conversation.ID,
+			Body:           fmt.Sprintf("message %d", count),
 		}))
-		waitForType(t, aliceClient, ws.TypeMessageAck, 2*time.Second)
+		waitForType(test, aliceClient, ws.TypeMessageAck, 2*time.Second)
 	}
 
 	send(1)
-	waitForType(t, bobClient, ws.TypeMessageNew, 2*time.Second)
+	waitForType(test, bobClient, ws.TypeMessageNew, 2*time.Second)
 
 	// Bob cai.
 	bobClient.close()
-	f.hub.Unregister(bobClient.Client)
+	fixture.hub.Unregister(bobClient.Client)
 
 	send(2)
 	send(3)
 
-	if err := f.flushMessages(conv); err != nil {
-		t.Fatalf("could not persist the history: %v", err)
+	if failure := fixture.flushMessages(conversation); failure != nil {
+		test.Fatalf("could not persist the history: %v", failure)
 	}
 
-	bobAgain := f.addClient(bob.ID)
-	f.submit(bobAgain, mustEnvelope(ws.TypeSync, ws.SyncPayload{
-		Conversations: []ws.ConversationSequence{{ConversationID: conv.ID, LastSequence: 1}},
+	bobAgain := fixture.addClient(bob.ID)
+	fixture.submit(bobAgain, mustEnvelope(ws.TypeSync, ws.SyncPayload{
+		Conversations: []ws.ConversationSequence{{ConversationID: conversation.ID, LastSequence: 1}},
 	}))
 
-	waitForType(t, bobAgain, ws.TypeSyncEnd, 3*time.Second)
+	waitForType(test, bobAgain, ws.TypeSyncEnd, 3*time.Second)
 
 	var got []int64
 	for {
-		frame, ok := bobAgain.claim(ws.TypeMessageNew)
-		if !ok {
+		frame, found := bobAgain.claim(ws.TypeMessageNew)
+		if !found {
 			break
 		}
-		var msg models.Message
-		if err := json.Unmarshal(mustData(t, frame), &msg); err != nil {
-			t.Fatalf("decode message.new: %v", err)
+		var message models.Message
+		if failure := json.Unmarshal(mustDecodeData(test, frame), &message); failure != nil {
+			test.Fatalf("decode message.new: %v", failure)
 		}
-		got = append(got, msg.Sequence)
+		got = append(got, message.Sequence)
 	}
 
 	if fmt.Sprint(got) != fmt.Sprint([]int64{2, 3}) {
-		t.Errorf("synced sequences: got %v, want [2 3]", got)
+		test.Errorf("synced sequences: got %v, want [2 3]", got)
 	}
 }
 
 // TestAcceptedMessagesSurviveShutdown cobre a Fase 10 com o pool de
 // persistência real: toda mensagem confirmada está no banco depois que o
 // hub para e o pool é encerrado, na mesma ordem usada por cmd/server.
-func TestAcceptedMessagesSurviveShutdown(t *testing.T) {
-	f := newHubFixture(t)
-	alice, _, conv := f.createUsers(t)
+func TestAcceptedMessagesSurviveShutdown(test *testing.T) {
+	fixture := newHubFixture(test)
+	alice, _, conversation := fixture.createUsers(test)
 
 	// Um intervalo de despacho lento faz as mensagens ainda estarem na
 	// fila quando o desligamento começa, que é o caso que as perdia.
-	pool := store.NewPool(f.store, store.Options{
+	pool := store.NewPool(fixture.store, store.Options{
 		Workers:     2,
 		QueueSize:   128,
 		BatchSize:   1000,
@@ -212,26 +212,26 @@ func TestAcceptedMessagesSurviveShutdown(t *testing.T) {
 		EnqueueWait: time.Second,
 	})
 
-	h := New(f.hub.cfg, f.store, pool)
-	ctx, stopHub := context.WithCancel(context.Background())
+	hub := New(fixture.hub.configuration, fixture.store, pool)
+	requestContext, stopHub := context.WithCancel(context.Background())
 	hubDone := make(chan struct{})
 	go func() {
 		defer close(hubDone)
-		h.Run(ctx)
+		hub.Run(requestContext)
 	}()
 
 	client, _ := newClient(alice.ID, nil, 256)
-	h.Register(client)
+	hub.Register(client)
 
 	const total = 50
-	for i := 0; i < total; i++ {
-		env := mustEnvelope(ws.TypeMessageSend, ws.SendPayload{
-			ClientID:       fmt.Sprintf("shutdown-%d", i),
-			ConversationID: conv.ID,
+	for index := 0; index < total; index++ {
+		envelope := mustEnvelope(ws.TypeMessageSend, ws.SendPayload{
+			ClientID:       fmt.Sprintf("shutdown-%d", index),
+			ConversationID: conversation.ID,
 			Body:           "must survive",
 		})
-		if err := h.Submit(context.Background(), client, env, 0); err != nil {
-			t.Fatalf("Submit() failed: %v", err)
+		if failure := hub.Submit(context.Background(), client, envelope, 0); failure != nil {
+			test.Fatalf("Submit() failed: %v", failure)
 		}
 	}
 
@@ -246,24 +246,24 @@ func TestAcceptedMessagesSurviveShutdown(t *testing.T) {
 				accepted++
 			}
 		case <-deadline:
-			t.Fatalf("only %d of %d messages were accepted", accepted, total)
+			test.Fatalf("only %d of %d messages were accepted", accepted, total)
 		}
 	}
 
 	stopHub()
 	<-hubDone
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := pool.Shutdown(shutdownCtx); err != nil {
-		t.Fatalf("pool.Shutdown() failed: %v", err)
+	if failure := pool.Shutdown(shutdownContext); failure != nil {
+		test.Fatalf("pool.Shutdown() failed: %v", failure)
 	}
 
-	stored, err := f.store.ListMessages(context.Background(), conv.ID, 0, 100)
-	if err != nil {
-		t.Fatalf("ListMessages() failed: %v", err)
+	stored, failure := fixture.store.ListMessages(context.Background(), conversation.ID, 0, 100)
+	if failure != nil {
+		test.Fatalf("ListMessages() failed: %v", failure)
 	}
 	if got := len(stored); got != total {
-		t.Errorf("messages in the database after shutdown: got %d, want %d", got, total)
+		test.Errorf("messages in the database after shutdown: got %d, want %d", got, total)
 	}
 }

@@ -14,131 +14,131 @@ const maxGapRounds = 3
 
 // MarkAsRead registra localmente que a conversa foi lida até upToSequence e envia message.read. Sem conexão, só o
 // cache muda: a interface chama de novo quando a conversa volta a ter não lidas.
-func (a *App) MarkAsRead(conversationID, upToSequence int64) error {
-	s := a.current()
-	if s == nil {
+func (app *App) MarkAsRead(conversationID, upToSequence int64) error {
+	userSession := app.current()
+	if userSession == nil {
 		return errNoSession
 	}
 	if upToSequence <= 0 {
 		return nil
 	}
-	if err := s.cache.MarkRead(s.ctx, conversationID, s.user.ID, upToSequence); err != nil {
-		log.Printf("marcar como lida: %v", err)
+	if failure := userSession.cache.MarkRead(userSession.sessionContext, conversationID, userSession.user.ID, upToSequence); failure != nil {
+		log.Printf("marcar como lida: %v", failure)
 	}
-	a.send(s, "message.read", map[string]any{"conversation_id": conversationID, "up_to_sequence": upToSequence})
-	a.emitConversation(s, conversationID)
+	app.send(userSession, "message.read", map[string]any{"conversation_id": conversationID, "up_to_sequence": upToSequence})
+	app.emitConversation(userSession, conversationID)
 	return nil
 }
 
 // handleMessageNew trata uma mensagem recebida. Durante a sincronização ela fica com o backfill (Fase 8); fora
 // dela é gravada, repassada à interface e confirmada ao servidor com message.delivered.
-func (a *App) handleMessageNew(s *session, data json.RawMessage) {
-	var msg api.Message
-	if err := json.Unmarshal(data, &msg); err != nil || msg.ConversationID <= 0 || msg.Sequence <= 0 || msg.ClientID == "" {
+func (app *App) handleMessageNew(userSession *session, data json.RawMessage) {
+	var message api.Message
+	if failure := json.Unmarshal(data, &message); failure != nil || message.ConversationID <= 0 || message.Sequence <= 0 || message.ClientID == "" {
 		log.Printf("message.new inválida: %s", data)
 		return
 	}
-	msg.Status = api.StatusSent
-	if a.collectSyncMessage(s, msg) {
+	message.Status = api.StatusSent
+	if app.collectSyncMessage(userSession, message) {
 		return
 	}
 
-	if _, ok, err := s.cache.GetConversation(s.ctx, msg.ConversationID); err != nil || !ok {
+	if _, found, failure := userSession.cache.GetConversation(userSession.sessionContext, message.ConversationID); failure != nil || !found {
 		// Conversa nova (alguém criou com este usuário): a lista do servidor traz a conversa e a última mensagem.
-		if err == nil {
-			cached, _ := s.cache.ListConversations(s.ctx)
-			go a.refreshConversations(s, cached)
+		if failure == nil {
+			cached, _ := userSession.cache.ListConversations(userSession.sessionContext)
+			go app.refreshConversations(userSession, cached)
 		}
 		return
 	}
-	if _, err := s.cache.SaveReceived(s.ctx, []api.Message{msg}, s.user.ID); err != nil {
-		log.Printf("salvar mensagem recebida: %v", err)
+	if _, failure := userSession.cache.SaveReceived(userSession.sessionContext, []api.Message{message}, userSession.user.ID); failure != nil {
+		log.Printf("salvar mensagem recebida: %v", failure)
 		return
 	}
-	own := msg.SenderID == s.user.ID
+	isOwnMessage := message.SenderID == userSession.user.ID
 	// Sem buraco desde o cursor, a mensagem ao vivo também avança a sincronização. Com buraco (algum quadro se
 	// perdeu), o trecho que falta é buscado pelo REST na hora, sem esperar a próxima reconexão.
-	if cursor, err := s.cache.SyncCursor(s.ctx, msg.ConversationID); err == nil {
-		if msg.Sequence == cursor+1 {
-			if err := s.cache.SaveSyncCursor(s.ctx, msg.ConversationID, msg.Sequence); err != nil {
-				log.Printf("avançar cursor: %v", err)
+	if cursor, failure := userSession.cache.SyncCursor(userSession.sessionContext, message.ConversationID); failure == nil {
+		if message.Sequence == cursor+1 {
+			if failure := userSession.cache.SaveSyncCursor(userSession.sessionContext, message.ConversationID, message.Sequence); failure != nil {
+				log.Printf("avançar cursor: %v", failure)
 			}
-		} else if msg.Sequence > cursor+1 {
-			go a.fillGap(s, msg.ConversationID)
+		} else if message.Sequence > cursor+1 {
+			go app.fillGap(userSession, message.ConversationID)
 		}
 	}
 
-	if !a.isCurrent(s) {
+	if !app.isCurrent(userSession) {
 		return
 	}
-	if saved, ok, err := s.cache.GetMessage(s.ctx, msg.ClientID); err == nil && ok && saved.SenderID == msg.SenderID {
-		msg = saved
+	if saved, found, failure := userSession.cache.GetMessage(userSession.sessionContext, message.ClientID); failure == nil && found && saved.SenderID == message.SenderID {
+		message = saved
 	}
-	a.emit(events.MessageNew, msg)
-	a.emitConversation(s, msg.ConversationID)
-	if !own {
-		a.sendDelivered(s, msg.ConversationID, msg.Sequence)
+	app.emit(events.MessageNew, message)
+	app.emitConversation(userSession, message.ConversationID)
+	if !isOwnMessage {
+		app.sendDelivered(userSession, message.ConversationID, message.Sequence)
 	}
 }
 
 // fillGap busca pelo REST as mensagens entre o cursor de sincronização e a última sequência conhecida da conversa,
 // repetindo enquanto chegarem mensagens novas além do trecho buscado. Uma busca por conversa de cada vez; durante a
 // sincronização não faz nada, porque completeSync confere a mesma faixa. Se falhar, a próxima sincronização cobre.
-func (a *App) fillGap(s *session, conversationID int64) {
-	s.gapMu.Lock()
-	if s.gapFilling == nil {
-		s.gapFilling = make(map[int64]bool)
+func (app *App) fillGap(userSession *session, conversationID int64) {
+	userSession.gapMutex.Lock()
+	if userSession.gapFilling == nil {
+		userSession.gapFilling = make(map[int64]bool)
 	}
-	if s.gapFilling[conversationID] {
-		s.gapMu.Unlock()
+	if userSession.gapFilling[conversationID] {
+		userSession.gapMutex.Unlock()
 		return
 	}
-	s.gapFilling[conversationID] = true
-	s.gapMu.Unlock()
+	userSession.gapFilling[conversationID] = true
+	userSession.gapMutex.Unlock()
 	defer func() {
-		s.gapMu.Lock()
-		delete(s.gapFilling, conversationID)
-		s.gapMu.Unlock()
+		userSession.gapMutex.Lock()
+		delete(userSession.gapFilling, conversationID)
+		userSession.gapMutex.Unlock()
 	}()
 
-	for attempt := 0; attempt < maxGapRounds && a.isCurrent(s) && s.ctx.Err() == nil; attempt++ {
-		s.syncMu.Lock()
-		syncing := s.syncActive
-		s.syncMu.Unlock()
+	for attempt := 0; attempt < maxGapRounds && app.isCurrent(userSession) && userSession.sessionContext.Err() == nil; attempt++ {
+		userSession.syncMutex.Lock()
+		syncing := userSession.syncActive
+		userSession.syncMutex.Unlock()
 		if syncing {
 			return
 		}
-		cursor, err := s.cache.SyncCursor(s.ctx, conversationID)
-		if err != nil {
+		cursor, failure := userSession.cache.SyncCursor(userSession.sessionContext, conversationID)
+		if failure != nil {
 			return
 		}
-		last, err := s.cache.LastSequence(s.ctx, conversationID)
-		if err != nil || last <= cursor {
+		last, failure := userSession.cache.LastSequence(userSession.sessionContext, conversationID)
+		if failure != nil || last <= cursor {
 			return
 		}
-		messages, err := a.fetchMessagesSince(s, conversationID, cursor, last)
-		if err != nil {
-			if s.ctx.Err() == nil {
-				log.Printf("buscar buraco da conversa %d: %v", conversationID, err)
+		messages, failure := app.fetchMessagesSince(userSession, conversationID, cursor, last)
+		if failure != nil {
+			if userSession.sessionContext.Err() == nil {
+				log.Printf("buscar buraco da conversa %d: %v", conversationID, failure)
 			}
 			return
 		}
-		if _, err := s.cache.SaveReceived(s.ctx, messages, s.user.ID); err != nil {
-			log.Printf("salvar buraco da conversa %d: %v", conversationID, err)
+		if _, failure := userSession.cache.SaveReceived(userSession.sessionContext, messages, userSession.user.ID); failure != nil {
+			log.Printf("salvar buraco da conversa %d: %v", conversationID, failure)
 			return
 		}
-		if err := s.cache.SaveSyncCursor(s.ctx, conversationID, last); err != nil {
-			log.Printf("avançar cursor da conversa %d: %v", conversationID, err)
+		if failure := userSession.cache.SaveSyncCursor(userSession.sessionContext, conversationID, last); failure != nil {
+			log.Printf("avançar cursor da conversa %d: %v", conversationID, failure)
 			return
 		}
-		if !a.isCurrent(s) {
+		if !app.isCurrent(userSession) {
 			return
 		}
-		a.emit(events.MessagesSynced, events.MessagesSyncedPayload{ConversationID: conversationID, Messages: messages})
-		a.emitConversation(s, conversationID)
-		for i := len(messages) - 1; i >= 0; i-- {
-			if messages[i].SenderID != s.user.ID {
-				a.sendDelivered(s, conversationID, messages[i].Sequence)
+		app.emit(events.MessagesSynced, events.MessagesSyncedPayload{ConversationID: conversationID, Messages: messages})
+		app.emitConversation(userSession, conversationID)
+		for index := len(messages) - 1; index >= 0; index-- {
+			if messages[index].SenderID != userSession.user.ID {
+				app.sendDelivered(userSession, conversationID, messages[index].Sequence)
 				break
 			}
 		}
@@ -148,19 +148,19 @@ func (a *App) fillGap(s *session, conversationID int64) {
 // handleMessageStatus aplica a confirmação de entrega ou leitura de um membro. Para as mensagens próprias, a
 // interface recebe message:status com a posição que todos os outros membros já alcançaram (em grupos, entregue
 // ou lida só quando todos confirmaram). O servidor não envia ao usuário as próprias confirmações.
-func (a *App) handleMessageStatus(s *session, data json.RawMessage) {
+func (app *App) handleMessageStatus(userSession *session, data json.RawMessage) {
 	var status events.MessageStatusPayload
-	if err := json.Unmarshal(data, &status); err != nil || status.ConversationID <= 0 ||
+	if failure := json.Unmarshal(data, &status); failure != nil || status.ConversationID <= 0 ||
 		(status.Status != api.StatusDelivered && status.Status != api.StatusRead) {
 		log.Printf("message.status inválido: %s", data)
 		return
 	}
-	receipts, err := s.cache.ApplyReceipt(s.ctx, status.ConversationID, status.UserID, status.UpToSequence, status.Status)
-	if err != nil {
-		log.Printf("aplicar confirmação: %v", err)
+	receipts, failure := userSession.cache.ApplyReceipt(userSession.sessionContext, status.ConversationID, status.UserID, status.UpToSequence, status.Status)
+	if failure != nil {
+		log.Printf("aplicar confirmação: %v", failure)
 		return
 	}
-	if !a.isCurrent(s) {
+	if !app.isCurrent(userSession) {
 		return
 	}
 	for _, step := range []struct {
@@ -168,54 +168,54 @@ func (a *App) handleMessageStatus(s *session, data json.RawMessage) {
 		upTo   int64
 	}{{api.StatusDelivered, receipts.Delivered}, {api.StatusRead, receipts.Read}} {
 		if step.upTo > 0 {
-			a.emit(events.MessageStatus, events.MessageStatusPayload{ConversationID: status.ConversationID,
+			app.emit(events.MessageStatus, events.MessageStatusPayload{ConversationID: status.ConversationID,
 				UserID: status.UserID, UpToSequence: step.upTo, Status: step.status})
 		}
 	}
-	a.emitConversation(s, status.ConversationID)
+	app.emitConversation(userSession, status.ConversationID)
 }
 
 // handlePresence atualiza o indicador online do contato no cache e na interface.
-func (a *App) handlePresence(s *session, data json.RawMessage) {
+func (app *App) handlePresence(userSession *session, data json.RawMessage) {
 	var presence events.PresencePayload
-	if err := json.Unmarshal(data, &presence); err != nil || presence.UserID <= 0 {
+	if failure := json.Unmarshal(data, &presence); failure != nil || presence.UserID <= 0 {
 		log.Printf("presence inválido: %s", data)
 		return
 	}
-	if err := s.cache.SetPresence(s.ctx, presence.UserID, presence.Online); err != nil {
-		log.Printf("%v", err)
+	if failure := userSession.cache.SetPresence(userSession.sessionContext, presence.UserID, presence.Online); failure != nil {
+		log.Printf("%v", failure)
 	}
-	if a.isCurrent(s) {
-		a.emit(events.Presence, presence)
+	if app.isCurrent(userSession) {
+		app.emit(events.Presence, presence)
 	}
 }
 
 // sendDelivered confirma ao servidor o recebimento até a sequência informada.
-func (a *App) sendDelivered(s *session, conversationID, upTo int64) {
-	a.send(s, "message.delivered", map[string]any{"conversation_id": conversationID, "up_to_sequence": upTo})
+func (app *App) sendDelivered(userSession *session, conversationID, upTo int64) {
+	app.send(userSession, "message.delivered", map[string]any{"conversation_id": conversationID, "up_to_sequence": upTo})
 }
 
 // send envia um envelope sem garantia de entrega: confirmações perdidas numa queda não voltam para a fila (a
 // leitura é reenviada pela interface e a entrega pela sincronização seguinte).
-func (a *App) send(s *session, kind string, data any) {
-	if s.ws == nil {
+func (app *App) send(userSession *session, kind string, data any) {
+	if userSession.wsClient == nil {
 		return
 	}
-	env, err := wsclient.NewEnvelope(kind, data)
-	if err == nil {
-		err = s.ws.Send(env)
+	envelope, failure := wsclient.NewEnvelope(kind, data)
+	if failure == nil {
+		failure = userSession.wsClient.Send(envelope)
 	}
-	if err != nil && err != wsclient.ErrNotConnected {
-		log.Printf("enviar %s: %v", kind, err)
+	if failure != nil && failure != wsclient.ErrNotConnected {
+		log.Printf("enviar %s: %v", kind, failure)
 	}
 }
 
 // emitConversation manda a conversa do cache (membros, prévia e não lidas) para a interface.
-func (a *App) emitConversation(s *session, conversationID int64) {
-	if !a.isCurrent(s) {
+func (app *App) emitConversation(userSession *session, conversationID int64) {
+	if !app.isCurrent(userSession) {
 		return
 	}
-	if conv, ok, err := s.cache.GetConversation(s.ctx, conversationID); err == nil && ok {
-		a.emit(events.ConversationUpdated, conv)
+	if conversation, found, failure := userSession.cache.GetConversation(userSession.sessionContext, conversationID); failure == nil && found {
+		app.emit(events.ConversationUpdated, conversation)
 	}
 }

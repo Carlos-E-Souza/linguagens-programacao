@@ -26,7 +26,7 @@ var userIDKey = contextKey{}
 // precisa. Depender de uma interface estreita em vez do tipo concreto
 // mantém o middleware testável sem gerar tokens reais.
 type TokenValidator interface {
-	ValidateToken(raw string) (int64, error)
+	ValidateToken(rawText string) (int64, error)
 }
 
 // Authenticate rejeita requisições sem um bearer token válido e guarda o
@@ -37,26 +37,26 @@ type TokenValidator interface {
 // palpite chegou perto.
 func Authenticate(validator TokenValidator) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			header := r.Header.Get("Authorization")
+		return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			header := request.Header.Get("Authorization")
 
-			raw, err := auth.BearerToken(header)
-			if err != nil {
-				httputil.WriteError(w, http.StatusUnauthorized,
+			rawText, failure := auth.BearerToken(header)
+			if failure != nil {
+				httputil.WriteError(writer, http.StatusUnauthorized,
 					"unauthorized", "missing or malformed authorization header")
 				return
 			}
 
-			userID, err := validator.ValidateToken(raw)
-			if err != nil {
-				slog.Debug("token rejected", "error", err)
-				httputil.WriteError(w, http.StatusUnauthorized,
+			userID, failure := validator.ValidateToken(rawText)
+			if failure != nil {
+				slog.Debug("token rejected", "error", failure)
+				httputil.WriteError(writer, http.StatusUnauthorized,
 					"unauthorized", "invalid or expired token")
 				return
 			}
 
-			ctx := context.WithValue(r.Context(), userIDKey, userID)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			requestContext := context.WithValue(request.Context(), userIDKey, userID)
+			next.ServeHTTP(writer, request.WithContext(requestContext))
 		})
 	}
 }
@@ -66,7 +66,7 @@ func Authenticate(validator TokenValidator) func(http.Handler) http.Handler {
 // O segundo valor é false quando o handler foi alcançado sem passar por
 // Authenticate, o que é um bug de roteamento e não um erro do cliente; os
 // handlers respondem 401 se o virem.
-func UserFromContext(ctx context.Context) (int64, bool) {
-	userID, ok := ctx.Value(userIDKey).(int64)
-	return userID, ok
+func UserFromContext(requestContext context.Context) (int64, bool) {
+	userID, found := requestContext.Value(userIDKey).(int64)
+	return userID, found
 }

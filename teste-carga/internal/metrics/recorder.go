@@ -49,7 +49,7 @@ type userConversation struct {
 // Recorder é seguro para uso concorrente. Toda operação é curta e só segura
 // o mutex, para que o leitor de cada conexão nunca fique bloqueado.
 type Recorder struct {
-	mu    sync.Mutex
+	mutex sync.Mutex
 	start time.Time
 
 	messages     map[string]*pending
@@ -75,137 +75,137 @@ func NewRecorder(start time.Time) *Recorder {
 }
 
 // bucket devolve o balde do instante at, criando os que faltarem.
-func (r *Recorder) bucket(at time.Time) *Bucket {
-	second := int(at.Sub(r.start) / time.Second)
+func (recorder *Recorder) bucket(timestamp time.Time) *Bucket {
+	second := int(timestamp.Sub(recorder.start) / time.Second)
 	if second < 0 {
 		second = 0
 	}
-	for len(r.timeline) <= second {
-		r.timeline = append(r.timeline, Bucket{Second: len(r.timeline)})
+	for len(recorder.timeline) <= second {
+		recorder.timeline = append(recorder.timeline, Bucket{Second: len(recorder.timeline)})
 	}
-	return &r.timeline[second]
+	return &recorder.timeline[second]
 }
 
 // Sent registra um envio. recipients não inclui o remetente.
-func (r *Recorder) Sent(clientID string, conversation int64, kind string, sender int64, recipients []int64, at time.Time) {
-	p := &pending{kind: kind, sentAt: at, recipients: make(map[int64]bool, len(recipients))}
-	for _, id := range recipients {
-		if id != sender {
-			p.recipients[id] = false
+func (recorder *Recorder) Sent(clientID string, conversation int64, kind string, sender int64, recipients []int64, timestamp time.Time) {
+	pendingMessage := &pending{kind: kind, sentAt: timestamp, recipients: make(map[int64]bool, len(recipients))}
+	for _, recipientID := range recipients {
+		if recipientID != sender {
+			pendingMessage.recipients[recipientID] = false
 		}
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.messages[clientID] = p
-	r.sent++
-	r.bucket(at).Sent++
+	recorder.mutex.Lock()
+	defer recorder.mutex.Unlock()
+	recorder.messages[clientID] = pendingMessage
+	recorder.sent++
+	recorder.bucket(timestamp).Sent++
 }
 
 // Acked registra o ACK do servidor; client_id desconhecido é ignorado.
-func (r *Recorder) Acked(clientID string, at time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	p, ok := r.messages[clientID]
-	if !ok || p.acked {
+func (recorder *Recorder) Acked(clientID string, timestamp time.Time) {
+	recorder.mutex.Lock()
+	defer recorder.mutex.Unlock()
+	pendingMessage, found := recorder.messages[clientID]
+	if !found || pendingMessage.acked {
 		return
 	}
-	p.acked = true
-	r.acked++
-	r.ack = append(r.ack, at.Sub(p.sentAt))
-	r.bucket(at).Acked++
+	pendingMessage.acked = true
+	recorder.acked++
+	recorder.ack = append(recorder.ack, timestamp.Sub(pendingMessage.sentAt))
+	recorder.bucket(timestamp).Acked++
 }
 
 // Received registra um message.new recebido pelo usuário user. O eco para o
 // próprio remetente e mensagens de outras execuções são ignorados.
-func (r *Recorder) Received(user int64, msg protocol.Message, at time.Time) {
-	if msg.SenderID == user {
+func (recorder *Recorder) Received(userID int64, message protocol.Message, timestamp time.Time) {
+	if message.SenderID == userID {
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	p, ok := r.messages[msg.ClientID]
-	if !ok {
+	recorder.mutex.Lock()
+	defer recorder.mutex.Unlock()
+	pendingMessage, found := recorder.messages[message.ClientID]
+	if !found {
 		return
 	}
-	got, expected := p.recipients[user]
+	got, expected := pendingMessage.recipients[userID]
 	if !expected {
 		return
 	}
 	if got {
-		r.duplicates++
+		recorder.duplicates++
 		return
 	}
-	p.recipients[user] = true
+	pendingMessage.recipients[userID] = true
 
-	key := userConversation{user, msg.ConversationID}
-	if last, seen := r.lastSequence[key]; seen && msg.Sequence <= last {
-		r.outOfOrder++
+	key := userConversation{userID, message.ConversationID}
+	if last, seen := recorder.lastSequence[key]; seen && message.Sequence <= last {
+		recorder.outOfOrder++
 	} else {
-		r.lastSequence[key] = msg.Sequence
+		recorder.lastSequence[key] = message.Sequence
 	}
 
-	r.delivered++
-	latency := at.Sub(p.sentAt)
-	if p.kind == "group" {
-		r.group = append(r.group, latency)
+	recorder.delivered++
+	latency := timestamp.Sub(pendingMessage.sentAt)
+	if pendingMessage.kind == "group" {
+		recorder.group = append(recorder.group, latency)
 	} else {
-		r.direct = append(r.direct, latency)
+		recorder.direct = append(recorder.direct, latency)
 	}
-	r.bucket(at).Delivered++
+	recorder.bucket(timestamp).Delivered++
 }
 
 // Error conta um frame de erro (ou falha local) pelo código.
-func (r *Recorder) Error(code string) {
-	r.mu.Lock()
-	r.errors[code]++
-	r.mu.Unlock()
+func (recorder *Recorder) Error(code string) {
+	recorder.mutex.Lock()
+	recorder.errors[code]++
+	recorder.mutex.Unlock()
 }
 
 // Status conta um message.status recebido.
-func (r *Recorder) Status(status string) {
-	r.mu.Lock()
-	r.statuses[status]++
-	r.mu.Unlock()
+func (recorder *Recorder) Status(status string) {
+	recorder.mutex.Lock()
+	recorder.statuses[status]++
+	recorder.mutex.Unlock()
 }
 
 // Disconnected conta uma conexão perdida fora do encerramento normal.
-func (r *Recorder) Disconnected(user int64) {
-	r.mu.Lock()
-	r.disconnects++
-	r.mu.Unlock()
+func (recorder *Recorder) Disconnected(userID int64) {
+	recorder.mutex.Lock()
+	recorder.disconnects++
+	recorder.mutex.Unlock()
 }
 
 // Finalize consolida tudo o que foi registrado até agora.
-func (r *Recorder) Finalize() Summary {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+func (recorder *Recorder) Finalize() Summary {
+	recorder.mutex.Lock()
+	defer recorder.mutex.Unlock()
 
-	s := Summary{
-		Sent:            r.sent,
-		Acked:           r.acked,
-		Delivered:       r.delivered,
-		Duplicates:      r.duplicates,
-		OrderViolations: r.outOfOrder,
-		Disconnects:     r.disconnects,
-		Ack:             Summarize(r.ack),
-		DeliveryDirect:  Summarize(r.direct),
-		DeliveryGroup:   Summarize(r.group),
+	summary := Summary{
+		Sent:            recorder.sent,
+		Acked:           recorder.acked,
+		Delivered:       recorder.delivered,
+		Duplicates:      recorder.duplicates,
+		OrderViolations: recorder.outOfOrder,
+		Disconnects:     recorder.disconnects,
+		Ack:             Summarize(recorder.ack),
+		DeliveryDirect:  Summarize(recorder.direct),
+		DeliveryGroup:   Summarize(recorder.group),
 		Errors:          map[string]int{},
 		Statuses:        map[string]int{},
-		Timeline:        append([]Bucket{}, r.timeline...),
+		Timeline:        append([]Bucket{}, recorder.timeline...),
 	}
-	for _, p := range r.messages {
-		if !p.acked {
-			s.MissingAcks++
+	for _, pendingMessage := range recorder.messages {
+		if !pendingMessage.acked {
+			summary.MissingAcks++
 		}
-		s.ExpectedDeliveries += len(p.recipients)
+		summary.ExpectedDeliveries += len(pendingMessage.recipients)
 	}
-	s.MissingDeliveries = s.ExpectedDeliveries - s.Delivered
-	for k, v := range r.errors {
-		s.Errors[k] = v
+	summary.MissingDeliveries = summary.ExpectedDeliveries - summary.Delivered
+	for key, value := range recorder.errors {
+		summary.Errors[key] = value
 	}
-	for k, v := range r.statuses {
-		s.Statuses[k] = v
+	for key, value := range recorder.statuses {
+		summary.Statuses[key] = value
 	}
-	return s
+	return summary
 }

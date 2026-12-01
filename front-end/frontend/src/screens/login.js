@@ -1,6 +1,6 @@
 import { login, register } from '../actions.js';
 import { errorMessage } from '../bridge.js';
-import { h, setText, toggleClass } from '../utils/dom.js';
+import { buildElement, setText, toggleClass } from '../utils/dom.js';
 import { icon } from '../utils/icons.js';
 import { displayNameError, normalizedUsername, passwordError, usernameError } from '../utils/account-validation.js';
 
@@ -24,17 +24,17 @@ const modes = {
 };
 
 /**
- * Botão dentro do campo de senha que alterna entre mostrar e ocultar o texto. Devolve { el, reset }.
+ * Botão dentro do campo de senha que alterna entre mostrar e ocultar o texto. Devolve { element, reset }.
  */
 function createPasswordToggle(input) {
-  const button = h('button', {
+  const button = buildElement('button', {
     class: 'field__toggle',
     type: 'button',
     'aria-controls': input.id,
-    on: { click: () => set(input.type === 'password') },
+    on: { click: () => setPasswordVisible(input.type === 'password') },
   });
 
-  function set(visible) {
+  function setPasswordVisible(visible) {
     // Guarda o cursor: trocar o type não deve mover a posição de digitação.
     const { selectionStart, selectionEnd } = input;
     input.type = visible ? 'text' : 'password';
@@ -46,37 +46,37 @@ function createPasswordToggle(input) {
     if (document.activeElement === input) input.setSelectionRange(selectionStart, selectionEnd);
   }
 
-  set(false);
-  return { el: button, reset: () => set(false) };
+  setPasswordVisible(false);
+  return { element: button, reset: () => setPasswordVisible(false) };
 }
 
 /** Campo com rótulo, dica e mensagem de erro ligada por aria-describedby. */
-function createField({ id, label, type = 'text', autocomplete, hint = '' }) {
-  const input = h('input', {
+function createField({ id: fieldId, label, type = 'text', autocomplete, hint = '' }) {
+  const input = buildElement('input', {
     class: 'field__input',
-    id,
-    name: id,
+    id: fieldId,
+    name: fieldId,
     type,
     autocomplete,
     spellcheck: 'false',
     autocapitalize: 'off',
-    'aria-describedby': `${id}-hint ${id}-error`,
+    'aria-describedby': `${fieldId}-hint ${fieldId}-error`,
   });
-  const hintEl = h('p', { class: 'field__hint', id: `${id}-hint` }, hint);
-  const error = h('p', { class: 'field__error', id: `${id}-error`, 'aria-live': 'polite' });
+  const hintElement = buildElement('p', { class: 'field__hint', id: `${fieldId}-hint` }, hint);
+  const error = buildElement('p', { class: 'field__error', id: `${fieldId}-error`, 'aria-live': 'polite' });
   const toggle = type === 'password' ? createPasswordToggle(input) : null;
-  const control = h('div', { class: 'field__control' }, input, toggle?.el);
-  const el = h('div', { class: 'field' }, h('label', { class: 'field__label', for: id }, label), control, hintEl, error);
-  hintEl.hidden = !hint;
+  const control = buildElement('div', { class: 'field__control' }, input, toggle?.element);
+  const element = buildElement('div', { class: 'field' }, buildElement('label', { class: 'field__label', for: fieldId }, label), control, hintElement, error);
+  hintElement.hidden = !hint;
   return {
-    el,
+    element,
     input,
     /** Volta a ocultar a senha (ao trocar de modo ou após enviar). */
     resetVisibility: () => toggle?.reset(),
     value: () => input.value,
     setError(message) {
       setText(error, message);
-      toggleClass(el, 'field--invalid', Boolean(message));
+      toggleClass(element, 'field--invalid', Boolean(message));
       if (message) input.setAttribute('aria-invalid', 'true');
       else input.removeAttribute('aria-invalid');
     },
@@ -126,38 +126,38 @@ export function createLoginScreen(props) {
   });
   password.input.addEventListener('input', () => password.setError(''));
 
-  const title = h('h1', { class: 'login__title', id: 'login-title' });
-  const subtitle = h('p', { class: 'login__subtitle' });
-  const alert = h('p', { class: 'login__alert', role: 'alert' });
-  const notice = h('p', { class: 'login__notice', role: 'status' });
-  const submitLabel = h('span');
-  const spinner = h('span', { class: 'spinner', 'aria-hidden': 'true' });
-  const submit = h('button', { class: 'button button--primary button--block', type: 'submit' }, spinner, submitLabel);
-  const switchText = h('span');
-  const switchButton = h('button', { class: 'button button--link', type: 'button', on: { click: toggleMode } });
+  const title = buildElement('h1', { class: 'login__title', id: 'login-title' });
+  const subtitle = buildElement('p', { class: 'login__subtitle' });
+  const alert = buildElement('p', { class: 'login__alert', role: 'alert' });
+  const notice = buildElement('p', { class: 'login__notice', role: 'status' });
+  const submitLabel = buildElement('span');
+  const spinner = buildElement('span', { class: 'spinner', 'aria-hidden': 'true' });
+  const submit = buildElement('button', { class: 'button button--primary button--block', type: 'submit' }, spinner, submitLabel);
+  const switchText = buildElement('span');
+  const switchButton = buildElement('button', { class: 'button button--link', type: 'button', on: { click: toggleMode } });
 
-  const form = h(
+  const form = buildElement(
     'form',
     { class: 'login__form', novalidate: true, on: { submit: onSubmit } },
     notice,
     alert,
-    username.el,
-    displayName.el,
-    password.el,
+    username.element,
+    displayName.element,
+    password.element,
     submit,
   );
 
-  const el = h(
+  const element = buildElement(
     'main',
     { class: 'login' },
-    h(
+    buildElement(
       'div',
       { class: 'login__card', role: 'region', 'aria-labelledby': 'login-title' },
-      h('div', { class: 'login__brand' }, h('span', { class: 'login__mark' }, icon('chat')), 'Chat'),
+      buildElement('div', { class: 'login__brand' }, buildElement('span', { class: 'login__mark' }, icon('chat')), 'Chat'),
       title,
       subtitle,
       form,
-      h('p', { class: 'login__switch' }, switchText, ' ', switchButton),
+      buildElement('p', { class: 'login__switch' }, switchText, ' ', switchButton),
     ),
   );
 
@@ -169,10 +169,10 @@ export function createLoginScreen(props) {
     setText(submitLabel, busy ? copy.busy : copy.submit);
     setText(switchText, copy.switchText);
     setText(switchButton, copy.switchAction);
-    displayName.el.hidden = !registering;
-    displayName.el.querySelector('.field__hint').hidden = !registering;
-    username.el.querySelector('.field__hint').hidden = !registering;
-    password.el.querySelector('.field__hint').hidden = !registering;
+    displayName.element.hidden = !registering;
+    displayName.element.querySelector('.field__hint').hidden = !registering;
+    username.element.querySelector('.field__hint').hidden = !registering;
+    password.element.querySelector('.field__hint').hidden = !registering;
     password.input.autocomplete = registering ? 'new-password' : 'current-password';
     submit.disabled = busy;
     switchButton.disabled = busy;
@@ -264,5 +264,5 @@ export function createLoginScreen(props) {
   setAlert('');
   render();
   queueMicrotask(() => username.input.focus());
-  return { el, update, destroy() {} };
+  return { element, update, destroy() {} };
 }

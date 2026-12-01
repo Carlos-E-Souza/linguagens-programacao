@@ -31,42 +31,42 @@ const writeTimeout = 10 * time.Second
 // API REST. O cliente é Go, então pode definir o header no handshake; isso
 // evita um token na query string, que acabaria nos logs do servidor e no
 // histórico do navegador.
-func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
-	if s.hub == nil {
-		WriteError(w, http.StatusServiceUnavailable, "not_configured", "the realtime hub is not configured")
+func (server *Server) handleWS(writer http.ResponseWriter, request *http.Request) {
+	if server.hub == nil {
+		WriteError(writer, http.StatusServiceUnavailable, "not_configured", "the realtime hub is not configured")
 		return
 	}
-	if s.validator == nil {
-		WriteError(w, http.StatusServiceUnavailable, "not_configured", "authentication is not configured")
-		return
-	}
-
-	raw, err := auth.BearerToken(r.Header.Get("Authorization"))
-	if err != nil {
-		WriteError(w, http.StatusUnauthorized, "unauthorized", "missing or malformed authorization header")
+	if server.validator == nil {
+		WriteError(writer, http.StatusServiceUnavailable, "not_configured", "authentication is not configured")
 		return
 	}
 
-	userID, err := s.validator.ValidateToken(raw)
-	if err != nil {
-		WriteError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired token")
+	rawText, failure := auth.BearerToken(request.Header.Get("Authorization"))
+	if failure != nil {
+		WriteError(writer, http.StatusUnauthorized, "unauthorized", "missing or malformed authorization header")
 		return
 	}
 
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+	userID, failure := server.validator.ValidateToken(rawText)
+	if failure != nil {
+		WriteError(writer, http.StatusUnauthorized, "unauthorized", "invalid or expired token")
+		return
+	}
+
+	connection, failure := websocket.Accept(writer, request, &websocket.AcceptOptions{
 		// O cliente desktop é um processo Wails/Go, não uma página de
 		// navegador, então não envia header Origin. A checagem padrão o
 		// rejeitaria.
 		InsecureSkipVerify: true,
 	})
-	if err != nil {
-		slog.Debug("websocket accept failed", "user_id", userID, "error", err)
+	if failure != nil {
+		slog.Debug("websocket accept failed", "user_id", userID, "error", failure)
 		return
 	}
 
-	conn.SetReadLimit(maxFrameBytes)
+	connection.SetReadLimit(maxFrameBytes)
 
-	s.serveConnection(conn, userID)
+	server.serveConnection(connection, userID)
 }
 
 // serveConnection roda os laços de leitura e escrita até um deles falhar.
@@ -74,76 +74,76 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 // Os dois laços compartilham um contexto, então quando um termina o outro
 // é cancelado: um leitor que falha não pode deixar um escritor bloqueado
 // num socket morto, e vice-versa.
-func (s *Server) serveConnection(conn *websocket.Conn, userID int64) {
-	ctx, cancel := context.WithCancel(context.Background())
+func (server *Server) serveConnection(connection *websocket.Conn, userID int64) {
+	requestContext, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	client := s.hub.NewClient(userID, conn)
-	s.hub.Register(client)
+	client := server.hub.NewClient(userID, connection)
+	server.hub.Register(client)
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+	var waitGroup sync.WaitGroup
+	waitGroup.Add(2)
 
 	go func() {
-		defer wg.Done()
+		defer waitGroup.Done()
 		defer cancel()
 
-		if s.writeLoop(ctx, client) {
+		if server.writeLoop(requestContext, client) {
 			// O hub encerrou a conexão (cliente lento, desligamento). O
 			// fechamento acontece aqui, enquanto o laço de leitura ainda
 			// está lendo, para que o par receba o frame de close com o
 			// status do hub. Cancelar antes faria o Read pendente derrubar
 			// o socket sem frame de close nenhum.
 			code, reason := client.CloseStatus()
-			_ = conn.Close(code, reason)
+			_ = connection.Close(code, reason)
 		}
 	}()
 
 	go func() {
-		defer wg.Done()
+		defer waitGroup.Done()
 		defer cancel()
-		s.readLoop(ctx, client)
+		server.readLoop(requestContext, client)
 	}()
 
 	// Espera os dois laços terminarem e garante que o hub esqueça o
 	// cliente. Unregister é idempotente, então chamar duas vezes é
 	// inofensivo.
-	wg.Wait()
+	waitGroup.Wait()
 
-	s.hub.Unregister(client)
+	server.hub.Unregister(client)
 
 	// Qualquer outro encerramento (o par fechou, falha de ping ou de
 	// escrita) já quebrou a conexão; libera-a sem esperar um handshake com
 	// um par que talvez já tenha sumido.
-	_ = conn.CloseNow()
+	_ = connection.CloseNow()
 }
 
 // readLoop decodifica os frames e os entrega ao hub.
 //
 // Ele nunca mexe no estado do hub diretamente: todo frame passa pelo canal
 // de entrada do hub, o que mantém o hub em uma única goroutine.
-func (s *Server) readLoop(ctx context.Context, client *hub.Client) {
+func (server *Server) readLoop(requestContext context.Context, client *hub.Client) {
 	for {
-		msgType, data, err := client.Read(ctx)
-		if err != nil {
-			slog.Debug("websocket read ended", "user_id", client.UserID(), "error", err)
+		messageType, data, failure := client.Read(requestContext)
+		if failure != nil {
+			slog.Debug("websocket read ended", "user_id", client.UserID(), "error", failure)
 			return
 		}
-		if msgType != websocket.MessageText {
+		if messageType != websocket.MessageText {
 			continue
 		}
 
-		var env ws.Envelope
-		if err := json.Unmarshal(data, &env); err != nil {
-			slog.Debug("discarding malformed frame", "user_id", client.UserID(), "error", err)
+		var envelope ws.Envelope
+		if failure := json.Unmarshal(data, &envelope); failure != nil {
+			slog.Debug("discarding malformed frame", "user_id", client.UserID(), "error", failure)
 			continue
 		}
-		if env.Type == "" {
+		if envelope.Type == "" {
 			slog.Debug("discarding frame without a type", "user_id", client.UserID())
 			continue
 		}
 
-		if err := s.hub.Submit(ctx, client, env, len(data)); err != nil {
+		if failure := server.hub.Submit(requestContext, client, envelope, len(data)); failure != nil {
 			return
 		}
 	}
@@ -156,7 +156,7 @@ func (s *Server) readLoop(ctx context.Context, client *hub.Client) {
 // Um único escritor por conexão é o que torna o WebSocket seguro:
 // coder/websocket permite só um escritor por vez, e serializar aqui
 // permite ao hub entregar frames sem coordenação.
-func (s *Server) writeLoop(ctx context.Context, client *hub.Client) (hubClosed bool) {
+func (server *Server) writeLoop(requestContext context.Context, client *hub.Client) (hubClosed bool) {
 	// Uma goroutine repassa a fila de saída para um canal simples, para
 	// que o laço abaixo possa fazer select nos frames e no timer do
 	// heartbeat ao mesmo tempo. Iniciá-la uma vez — e não a cada frame —
@@ -167,54 +167,54 @@ func (s *Server) writeLoop(ctx context.Context, client *hub.Client) (hubClosed b
 		defer close(frames)
 
 		for {
-			frame, ok := client.Next(ctx)
-			if !ok {
+			frame, found := client.Next(requestContext)
+			if !found {
 				return
 			}
 
 			select {
 			case frames <- frame:
-			case <-ctx.Done():
+			case <-requestContext.Done():
 				return
 			}
 		}
 	}()
 
-	ticker := time.NewTicker(s.cfg.PingInterval)
+	ticker := time.NewTicker(server.configuration.PingInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-requestContext.Done():
 			return false
 
 		case <-ticker.C:
 			// O ping serve também de teste de vida: se o par sumiu, a
 			// escrita falha, e derrubar a conexão aqui é o que libera as
 			// goroutines dela e marca o usuário como offline.
-			pingCtx, cancel := context.WithTimeout(ctx, s.cfg.PongTimeout)
-			err := client.Ping(pingCtx)
+			pingContext, cancel := context.WithTimeout(requestContext, server.configuration.PongTimeout)
+			failure := client.Ping(pingContext)
 			cancel()
 
-			if err != nil {
+			if failure != nil {
 				slog.Debug("websocket heartbeat failed",
-					"user_id", client.UserID(), "error", err)
+					"user_id", client.UserID(), "error", failure)
 				return false
 			}
 
-		case frame, ok := <-frames:
-			if !ok {
+		case frame, found := <-frames:
+			if !found {
 				// A fila foi fechada enquanto o contexto da própria
 				// conexão está vivo: o hub fechou este cliente.
-				return ctx.Err() == nil
+				return requestContext.Err() == nil
 			}
 
-			writeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
-			err := client.Write(writeCtx, frame)
+			writeContext, cancel := context.WithTimeout(requestContext, writeTimeout)
+			failure := client.Write(writeContext, frame)
 			cancel()
 
-			if err != nil {
-				slog.Debug("websocket write ended", "user_id", client.UserID(), "error", err)
+			if failure != nil {
+				slog.Debug("websocket write ended", "user_id", client.UserID(), "error", failure)
 				return false
 			}
 		}

@@ -11,51 +11,51 @@ import (
 // stubValidator faz o papel de auth.TokenIssuer para que o middleware seja
 // testado sem gerar JWTs reais.
 type stubValidator struct {
-	userID int64
-	err    error
+	userID  int64
+	failure error
 }
 
-func (s stubValidator) ValidateToken(raw string) (int64, error) {
-	if s.err != nil {
-		return 0, s.err
+func (validator stubValidator) ValidateToken(rawText string) (int64, error) {
+	if validator.failure != nil {
+		return 0, validator.failure
 	}
-	return s.userID, nil
+	return validator.userID, nil
 }
 
 // echoUserID é um handler protegido que informa o ID de usuário que
 // recebeu, para o teste provar que o valor passou pelo contexto.
-func echoUserID(w http.ResponseWriter, r *http.Request) {
-	userID, ok := UserFromContext(r.Context())
-	if !ok {
-		w.WriteHeader(http.StatusUnauthorized)
+func echoUserID(writer http.ResponseWriter, request *http.Request) {
+	userID, found := UserFromContext(request.Context())
+	if !found {
+		writer.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]int64{"user_id": userID})
+	_ = json.NewEncoder(writer).Encode(map[string]int64{"user_id": userID})
 }
 
-func TestAuthenticateAcceptsValidToken(t *testing.T) {
+func TestAuthenticateAcceptsValidToken(test *testing.T) {
 	handler := Authenticate(stubValidator{userID: 7})(http.HandlerFunc(echoUserID))
 
-	req := httptest.NewRequest(http.MethodGet, "/api/users", nil)
-	req.Header.Set("Authorization", "Bearer valid.token.here")
+	request := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+	request.Header.Set("Authorization", "Bearer valid.token.here")
 
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
 
-	if got, want := rec.Code, http.StatusOK; got != want {
-		t.Fatalf("status: got %d, want %d", got, want)
+	if got, want := recorder.Code, http.StatusOK; got != want {
+		test.Fatalf("status: got %d, want %d", got, want)
 	}
 
 	var body map[string]int64
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("response is not valid JSON: %v", err)
+	if failure := json.Unmarshal(recorder.Body.Bytes(), &body); failure != nil {
+		test.Fatalf("response is not valid JSON: %v", failure)
 	}
 	if got, want := body["user_id"], int64(7); got != want {
-		t.Errorf("user id in context: got %d, want %d", got, want)
+		test.Errorf("user id in context: got %d, want %d", got, want)
 	}
 }
 
-func TestAuthenticateRejectsBadRequests(t *testing.T) {
+func TestAuthenticateRejectsBadRequests(test *testing.T) {
 	cases := []struct {
 		name   string
 		header string
@@ -64,24 +64,24 @@ func TestAuthenticateRejectsBadRequests(t *testing.T) {
 		{"missing header", "", stubValidator{userID: 1}},
 		{"wrong scheme", "Basic abc", stubValidator{userID: 1}},
 		{"no token after scheme", "Bearer ", stubValidator{userID: 1}},
-		{"invalid token", "Bearer bad", stubValidator{err: errors.New("invalid")}},
-		{"expired token", "Bearer old", stubValidator{err: errors.New("expired")}},
+		{"invalid token", "Bearer bad", stubValidator{failure: errors.New("invalid")}},
+		{"expired token", "Bearer old", stubValidator{failure: errors.New("expired")}},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			handler := Authenticate(tc.stub)(http.HandlerFunc(echoUserID))
+	for _, testCase := range cases {
+		test.Run(testCase.name, func(test *testing.T) {
+			handler := Authenticate(testCase.stub)(http.HandlerFunc(echoUserID))
 
-			req := httptest.NewRequest(http.MethodGet, "/api/users", nil)
-			if tc.header != "" {
-				req.Header.Set("Authorization", tc.header)
+			request := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+			if testCase.header != "" {
+				request.Header.Set("Authorization", testCase.header)
 			}
 
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
 
-			if got, want := rec.Code, http.StatusUnauthorized; got != want {
-				t.Errorf("status: got %d, want %d", got, want)
+			if got, want := recorder.Code, http.StatusUnauthorized; got != want {
+				test.Errorf("status: got %d, want %d", got, want)
 			}
 		})
 	}
@@ -89,10 +89,10 @@ func TestAuthenticateRejectsBadRequests(t *testing.T) {
 
 // TestUserFromContextWithoutMiddleware documenta a falha que um erro de
 // roteamento produziria.
-func TestUserFromContextWithoutMiddleware(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+func TestUserFromContextWithoutMiddleware(test *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
 
-	if _, ok := UserFromContext(req.Context()); ok {
-		t.Error("expected no user id in a bare request context")
+	if _, found := UserFromContext(request.Context()); found {
+		test.Error("expected no user id in a bare request context")
 	}
 }

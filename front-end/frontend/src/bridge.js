@@ -17,7 +17,7 @@ export const EVENTS = {
   sessionExpired: 'session:expired',
 };
 
-let impl = null;
+let implementation = null;
 
 /**
  * Escolhe a implementação: dados falsos quando VITE_MOCK=true (ex.: `VITE_MOCK=true wails dev`, útil enquanto o
@@ -26,10 +26,10 @@ let impl = null;
 export async function initBridge() {
   const forceMock = import.meta.env.VITE_MOCK === 'true';
   if (!forceMock && window.go?.main?.App) {
-    impl = { ...App, on: EventsOn };
+    implementation = { ...App, on: EventsOn };
   } else {
     console.info(forceMock ? 'VITE_MOCK=true: usando dados falsos.' : 'Wails ausente: usando dados falsos.');
-    impl = (await import('./mock-bridge.js')).createMockBridge();
+    implementation = (await import('./mock-bridge.js')).createMockBridge();
   }
 }
 
@@ -39,7 +39,7 @@ export function errorMessage(error) {
   return error?.message || 'Algo deu errado. Tente novamente.';
 }
 
-const call = (name) => (...args) => impl[name](...args);
+const call = (name) => (...callArguments) => implementation[name](...callArguments);
 
 export const bridge = {
   register: call('Register'),
@@ -61,5 +61,5 @@ export const bridge = {
   removeMember: call('RemoveMember'),
   connectionState: call('ConnectionState'),
   /** Escuta um evento; devolve a função que cancela. */
-  on: (event, callback) => impl.on(event, callback),
+  on: (event, callback) => implementation.on(event, callback),
 };

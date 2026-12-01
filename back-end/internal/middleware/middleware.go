@@ -23,18 +23,18 @@ type statusRecorder struct {
 }
 
 // WriteHeader registra o status e o repassa ao writer real.
-func (r *statusRecorder) WriteHeader(status int) {
-	r.status = status
-	r.ResponseWriter.WriteHeader(status)
+func (recorder *statusRecorder) WriteHeader(status int) {
+	recorder.status = status
+	recorder.ResponseWriter.WriteHeader(status)
 }
 
 // Write cobre handlers que nunca chamam WriteHeader explicitamente: nesse
 // caso o Go assume 200 na primeira escrita.
-func (r *statusRecorder) Write(b []byte) (int, error) {
-	if r.status == 0 {
-		r.status = http.StatusOK
+func (recorder *statusRecorder) Write(encoded []byte) (int, error) {
+	if recorder.status == 0 {
+		recorder.status = http.StatusOK
 	}
-	return r.ResponseWriter.Write(b)
+	return recorder.ResponseWriter.Write(encoded)
 }
 
 // Hijack repassa a tomada da conexão de que um upgrade WebSocket precisa.
@@ -44,17 +44,17 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 // encontraria um http.Hijacker e falharia com 501. Repassar
 // explicitamente mantém o upgrade funcionando e ainda registra o status
 // das requisições comuns.
-func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	hijacker, ok := r.ResponseWriter.(http.Hijacker)
-	if !ok {
+func (recorder *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, found := recorder.ResponseWriter.(http.Hijacker)
+	if !found {
 		return nil, nil, http.ErrNotSupported
 	}
 	return hijacker.Hijack()
 }
 
 // Flush repassa os flushes de streaming, pelo mesmo motivo de Hijack.
-func (r *statusRecorder) Flush() {
-	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
+func (recorder *statusRecorder) Flush() {
+	if flusher, found := recorder.ResponseWriter.(http.Flusher); found {
 		flusher.Flush()
 	}
 }
@@ -63,21 +63,21 @@ func (r *statusRecorder) Flush() {
 // duração. A duração é a primeira coisa a olhar quando algo parece lento,
 // então é medida aqui em vez de ficar no palpite.
 func Logging(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		start := time.Now()
-		rec := &statusRecorder{ResponseWriter: w}
+		recorder := &statusRecorder{ResponseWriter: writer}
 
-		next.ServeHTTP(rec, r)
+		next.ServeHTTP(recorder, request)
 
 		// Um handler que não escreveu nada ainda assim terminou com 200.
-		if rec.status == 0 {
-			rec.status = http.StatusOK
+		if recorder.status == 0 {
+			recorder.status = http.StatusOK
 		}
 
 		slog.Info("http request",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", rec.status,
+			"method", request.Method,
+			"path", request.URL.Path,
+			"status", recorder.status,
 			"duration", time.Since(start),
 		)
 	})
@@ -92,19 +92,19 @@ func Logging(next http.Handler) http.Handler {
 // ser capturado aqui, e por isso o hub e os workers de persistência fazem
 // a própria recuperação.
 func Recover(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		defer func() {
-			if rec := recover(); rec != nil {
+			if recovered := recover(); recovered != nil {
 				slog.Error("panic recovered",
-					"error", rec,
-					"method", r.Method,
-					"path", r.URL.Path,
+					"error", recovered,
+					"method", request.Method,
+					"path", request.URL.Path,
 				)
-				httputil.WriteError(w, http.StatusInternalServerError,
+				httputil.WriteError(writer, http.StatusInternalServerError,
 					"internal_error", "internal server error")
 			}
 		}()
 
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(writer, request)
 	})
 }

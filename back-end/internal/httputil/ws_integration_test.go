@@ -24,8 +24,8 @@ import (
 // conexões WebSocket de verdade.
 type realtimeFixture struct {
 	*apiFixture
-	hub *hub.Hub
-	url string
+	hub       *hub.Hub
+	serverURL string
 
 	// stopHub cancela o hub e espera por ele; pode ser chamado duas vezes.
 	stopHub func()
@@ -33,25 +33,25 @@ type realtimeFixture struct {
 
 // newRealtimeFixture sobe o servidor com intervalos de heartbeat curtos
 // para que conexões mortas sejam detectadas rápido.
-func newRealtimeFixture(t *testing.T, pingInterval, pongTimeout time.Duration) *realtimeFixture {
-	t.Helper()
+func newRealtimeFixture(test *testing.T, pingInterval, pongTimeout time.Duration) *realtimeFixture {
+	test.Helper()
 
-	base := newFixture(t)
+	base := newFixture(test)
 
-	cfg := base.server.cfg
-	cfg.PingInterval = pingInterval
-	cfg.PongTimeout = pongTimeout
-	cfg.ClientQueueSize = 64
+	configuration := base.server.configuration
+	configuration.PingInterval = pingInterval
+	configuration.PongTimeout = pongTimeout
+	configuration.ClientQueueSize = 64
 
-	realtime := hub.New(cfg, base.store, nil)
-	ctx, cancel := context.WithCancel(context.Background())
+	realtime := hub.New(configuration, base.store, nil)
+	requestContext, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		realtime.Run(ctx)
+		realtime.Run(requestContext)
 	}()
 
-	server := NewServer(cfg, base.store, auth.NewHasher(bcrypt.MinCost), base.issuer)
+	server := NewServer(configuration, base.store, auth.NewHasher(bcrypt.MinCost), base.issuer)
 	server.SetHub(realtime)
 
 	httpServer := httptest.NewServer(server.Routes())
@@ -64,7 +64,7 @@ func newRealtimeFixture(t *testing.T, pingInterval, pongTimeout time.Duration) *
 		})
 	}
 
-	t.Cleanup(func() {
+	test.Cleanup(func() {
 		stopHub()
 		httpServer.Close()
 	})
@@ -72,105 +72,105 @@ func newRealtimeFixture(t *testing.T, pingInterval, pongTimeout time.Duration) *
 	return &realtimeFixture{
 		apiFixture: base,
 		hub:        realtime,
-		url:        "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws",
+		serverURL:  "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws",
 		stopHub:    stopHub,
 	}
 }
 
 // dial abre uma conexão WebSocket autenticada.
-func (f *realtimeFixture) dial(token string) *websocket.Conn {
-	f.t.Helper()
+func (fixture *realtimeFixture) dial(token string) *websocket.Conn {
+	fixture.test.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	requestContext, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	conn, _, err := websocket.Dial(ctx, f.url, &websocket.DialOptions{
+	connection, _, failure := websocket.Dial(requestContext, fixture.serverURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
 	})
-	if err != nil {
-		f.t.Fatalf("websocket.Dial() failed: %v", err)
+	if failure != nil {
+		fixture.test.Fatalf("websocket.Dial() failed: %v", failure)
 	}
-	return conn
+	return connection
 }
 
 // waitOnline consulta o hub até a presença do usuário ser igual a want.
-func (f *realtimeFixture) waitOnline(userID int64, want bool, timeout time.Duration) {
-	f.t.Helper()
+func (fixture *realtimeFixture) waitOnline(userID int64, want bool, timeout time.Duration) {
+	fixture.test.Helper()
 
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if f.hub.IsOnline(userID) == want {
+		if fixture.hub.IsOnline(userID) == want {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	f.t.Fatalf("user %d online=%v not reached within %s", userID, want, timeout)
+	fixture.test.Fatalf("user %d online=%v not reached within %s", userID, want, timeout)
 }
 
 // readPresence lê frames até chegar um evento de presença sobre userID.
-func readPresence(t *testing.T, conn *websocket.Conn, userID int64, timeout time.Duration) ws.PresencePayload {
-	t.Helper()
+func readPresence(test *testing.T, connection *websocket.Conn, userID int64, timeout time.Duration) ws.PresencePayload {
+	test.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	requestContext, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	for {
-		_, data, err := conn.Read(ctx)
-		if err != nil {
-			t.Fatalf("no presence for user %d: %v", userID, err)
+		_, data, failure := connection.Read(requestContext)
+		if failure != nil {
+			test.Fatalf("no presence for user %d: %v", userID, failure)
 		}
 
-		var env ws.Envelope
-		if err := json.Unmarshal(data, &env); err != nil || env.Type != ws.TypePresence {
+		var envelope ws.Envelope
+		if failure := json.Unmarshal(data, &envelope); failure != nil || envelope.Type != ws.TypePresence {
 			continue
 		}
-		var p ws.PresencePayload
-		if err := json.Unmarshal(env.Data, &p); err != nil {
-			t.Fatalf("decode presence: %v", err)
+		var presence ws.PresencePayload
+		if failure := json.Unmarshal(envelope.Data, &presence); failure != nil {
+			test.Fatalf("decode presence: %v", failure)
 		}
-		if p.UserID == userID {
-			return p
+		if presence.UserID == userID {
+			return presence
 		}
 	}
 }
 
 // seedPair cadastra alice e bob e abre uma conversa individual, para que
 // cada um seja contato do outro.
-func (f *realtimeFixture) seedPair() (alice, bob models.User, aliceToken, bobToken string) {
-	f.t.Helper()
+func (fixture *realtimeFixture) seedPair() (alice, bob models.User, aliceToken, bobToken string) {
+	fixture.test.Helper()
 
-	alice = f.register("alice")
-	bob = f.register("bob")
-	aliceToken = f.login("alice")
-	bobToken = f.login("bob")
+	alice = fixture.register("alice")
+	bob = fixture.register("bob")
+	aliceToken = fixture.login("alice")
+	bobToken = fixture.login("bob")
 
-	rec := f.do(http.MethodPost, "/api/conversations", aliceToken, createConversationRequest{
+	recorder := fixture.do(http.MethodPost, "/api/conversations", aliceToken, createConversationRequest{
 		Type: models.ConversationDirect, Members: []int64{bob.ID},
 	})
-	if rec.Code != http.StatusCreated {
-		f.t.Fatalf("create conversation: status %d, body %s", rec.Code, rec.Body)
+	if recorder.Code != http.StatusCreated {
+		fixture.test.Fatalf("create conversation: status %d, body %s", recorder.Code, recorder.Body)
 	}
 	return alice, bob, aliceToken, bobToken
 }
 
 // TestWebSocketTwoClientsSeePresence cobre a Fase 4 com sockets reais: um
 // contato fica sabendo quando o outro conecta e quando desconecta.
-func TestWebSocketTwoClientsSeePresence(t *testing.T) {
-	f := newRealtimeFixture(t, time.Minute, 2*time.Minute)
-	alice, bob, aliceToken, bobToken := f.seedPair()
+func TestWebSocketTwoClientsSeePresence(test *testing.T) {
+	fixture := newRealtimeFixture(test, time.Minute, 2*time.Minute)
+	alice, bob, aliceToken, bobToken := fixture.seedPair()
 
-	bobConn := f.dial(bobToken)
-	defer bobConn.CloseNow()
-	f.waitOnline(bob.ID, true, time.Second)
+	bobConnection := fixture.dial(bobToken)
+	defer bobConnection.CloseNow()
+	fixture.waitOnline(bob.ID, true, time.Second)
 
-	aliceConn := f.dial(aliceToken)
-	if p := readPresence(t, bobConn, alice.ID, 2*time.Second); !p.Online {
-		t.Error("bob should see alice online after she connects")
+	aliceConnection := fixture.dial(aliceToken)
+	if presence := readPresence(test, bobConnection, alice.ID, 2*time.Second); !presence.Online {
+		test.Error("bob should see alice online after she connects")
 	}
 
-	aliceConn.Close(websocket.StatusNormalClosure, "bye")
-	if p := readPresence(t, bobConn, alice.ID, 2*time.Second); p.Online {
-		t.Error("bob should see alice offline after she disconnects")
+	aliceConnection.Close(websocket.StatusNormalClosure, "bye")
+	if presence := readPresence(test, bobConnection, alice.ID, 2*time.Second); presence.Online {
+		test.Error("bob should see alice offline after she disconnects")
 	}
 }
 
@@ -180,46 +180,46 @@ func TestWebSocketTwoClientsSeePresence(t *testing.T) {
 // coder/websocket só responde a um ping enquanto a conexão está sendo
 // lida, então um cliente que nunca chama Read é exatamente um par que
 // ficou em silêncio.
-func TestUnresponsiveClientIsRemoved(t *testing.T) {
-	f := newRealtimeFixture(t, 100*time.Millisecond, 500*time.Millisecond)
-	alice, bob, aliceToken, bobToken := f.seedPair()
+func TestUnresponsiveClientIsRemoved(test *testing.T) {
+	fixture := newRealtimeFixture(test, 100*time.Millisecond, 500*time.Millisecond)
+	alice, bob, aliceToken, bobToken := fixture.seedPair()
 
-	bobConn := f.dial(bobToken)
-	defer bobConn.CloseNow()
-	f.waitOnline(bob.ID, true, time.Second)
+	bobConnection := fixture.dial(bobToken)
+	defer bobConnection.CloseNow()
+	fixture.waitOnline(bob.ID, true, time.Second)
 
 	// Bob começa a ler antes de Alice conectar, para que os pings dele
 	// sejam respondidos enquanto esperamos o cliente mudo expirar.
-	silent := f.dial(aliceToken) // nunca lê: não vai responder aos pings
+	silent := fixture.dial(aliceToken) // nunca lê: não vai responder aos pings
 	defer silent.CloseNow()
-	f.waitOnline(alice.ID, true, time.Second)
-	if p := readPresence(t, bobConn, alice.ID, 2*time.Second); !p.Online {
-		t.Error("expected an online presence when the silent client connects")
+	fixture.waitOnline(alice.ID, true, time.Second)
+	if presence := readPresence(test, bobConnection, alice.ID, 2*time.Second); !presence.Online {
+		test.Error("expected an online presence when the silent client connects")
 	}
 
-	if p := readPresence(t, bobConn, alice.ID, 2*time.Second); p.Online {
-		t.Error("expected an offline presence for the silent client")
+	if presence := readPresence(test, bobConnection, alice.ID, 2*time.Second); presence.Online {
+		test.Error("expected an offline presence for the silent client")
 	}
-	f.waitOnline(alice.ID, false, time.Second)
+	fixture.waitOnline(alice.ID, false, time.Second)
 
-	if !f.hub.IsOnline(bob.ID) {
-		t.Error("the responsive client must stay connected")
+	if !fixture.hub.IsOnline(bob.ID) {
+		test.Error("the responsive client must stay connected")
 	}
 }
 
 // TestConnectionsDoNotLeakGoroutines cobre a checagem de vazamento da
 // Fase 9: ciclos repetidos de conectar/desconectar deixam o número de
 // goroutines onde começou.
-func TestConnectionsDoNotLeakGoroutines(t *testing.T) {
-	f := newRealtimeFixture(t, time.Minute, 2*time.Minute)
-	alice := f.register("alice")
-	token := f.login("alice")
+func TestConnectionsDoNotLeakGoroutines(test *testing.T) {
+	fixture := newRealtimeFixture(test, time.Minute, 2*time.Minute)
+	alice := fixture.register("alice")
+	token := fixture.login("alice")
 
 	cycle := func() {
-		conn := f.dial(token)
-		f.waitOnline(alice.ID, true, time.Second)
-		conn.Close(websocket.StatusNormalClosure, "cycle")
-		f.waitOnline(alice.ID, false, time.Second)
+		connection := fixture.dial(token)
+		fixture.waitOnline(alice.ID, true, time.Second)
+		connection.Close(websocket.StatusNormalClosure, "cycle")
+		fixture.waitOnline(alice.ID, false, time.Second)
 	}
 
 	// Um ciclo de aquecimento deixa o cliente e o servidor HTTP
@@ -228,7 +228,7 @@ func TestConnectionsDoNotLeakGoroutines(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	baseline := runtime.NumGoroutine()
 
-	for i := 0; i < 30; i++ {
+	for index := 0; index < 30; index++ {
 		cycle()
 	}
 
@@ -241,7 +241,7 @@ func TestConnectionsDoNotLeakGoroutines(t *testing.T) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("goroutines leaked: baseline %d, after 30 cycles %d", baseline, now)
+			test.Fatalf("goroutines leaked: baseline %d, after 30 cycles %d", baseline, now)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -249,33 +249,33 @@ func TestConnectionsDoNotLeakGoroutines(t *testing.T) {
 
 // TestShutdownClosesSocketsWithGoingAway cobre a Fase 10 com um socket
 // real: o cliente recebe server.shutdown e depois um close GoingAway.
-func TestShutdownClosesSocketsWithGoingAway(t *testing.T) {
-	f := newRealtimeFixture(t, time.Minute, 2*time.Minute)
-	alice := f.register("alice")
-	conn := f.dial(f.login("alice"))
-	defer conn.CloseNow()
-	f.waitOnline(alice.ID, true, time.Second)
+func TestShutdownClosesSocketsWithGoingAway(test *testing.T) {
+	fixture := newRealtimeFixture(test, time.Minute, 2*time.Minute)
+	alice := fixture.register("alice")
+	connection := fixture.dial(fixture.login("alice"))
+	defer connection.CloseNow()
+	fixture.waitOnline(alice.ID, true, time.Second)
 
-	f.stopHub()
+	fixture.stopHub()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	requestContext, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
 	sawShutdown := false
 	for {
-		_, data, err := conn.Read(ctx)
-		if err != nil {
-			if got := websocket.CloseStatus(err); got != websocket.StatusGoingAway {
-				t.Errorf("close status: got %v, want %v (err: %v)", got, websocket.StatusGoingAway, err)
+		_, data, failure := connection.Read(requestContext)
+		if failure != nil {
+			if got := websocket.CloseStatus(failure); got != websocket.StatusGoingAway {
+				test.Errorf("close status: got %v, want %v (err: %v)", got, websocket.StatusGoingAway, failure)
 			}
 			break
 		}
-		var env ws.Envelope
-		if json.Unmarshal(data, &env) == nil && env.Type == ws.TypeServerShutdown {
+		var envelope ws.Envelope
+		if json.Unmarshal(data, &envelope) == nil && envelope.Type == ws.TypeServerShutdown {
 			sawShutdown = true
 		}
 	}
 	if !sawShutdown {
-		t.Error("the client did not receive server.shutdown before the close")
+		test.Error("the client did not receive server.shutdown before the close")
 	}
 }

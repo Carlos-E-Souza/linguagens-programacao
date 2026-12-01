@@ -58,9 +58,9 @@ export function dayKey(value) {
   return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
 }
 
-/** Milissegundos entre duas datas (b - a). */
-export function diffMs(a, b) {
-  const da = toDate(a);
-  const db = toDate(b);
-  return da && db ? db.getTime() - da.getTime() : Infinity;
+/** Milissegundos entre duas datas (end - start). */
+export function millisecondsBetween(start, end) {
+  const startDate = toDate(start);
+  const endDate = toDate(end);
+  return startDate && endDate ? endDate.getTime() - startDate.getTime() : Infinity;
 }

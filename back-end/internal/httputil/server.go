@@ -37,7 +37,7 @@ type Presence interface {
 // Espelha middleware.TokenValidator; a camada HTTP declara a própria cópia
 // para que httputil e middleware não importem um ao outro.
 type TokenValidator interface {
-	ValidateToken(raw string) (int64, error)
+	ValidateToken(rawText string) (int64, error)
 }
 
 // Server guarda as dependências comuns a todos os handlers HTTP.
@@ -46,93 +46,93 @@ type TokenValidator interface {
 // dependências viajem com eles. Não há estado global, o que torna cada
 // handler testável isoladamente.
 type Server struct {
-	cfg       config.Config
-	store     *db.Store
-	hasher    *auth.Hasher
-	issuer    *auth.TokenIssuer
-	validator TokenValidator
-	presence  Presence
-	hub       RealtimeHub
+	configuration config.Config
+	store         *db.Store
+	hasher        *auth.Hasher
+	issuer        *auth.TokenIssuer
+	validator     TokenValidator
+	presence      Presence
+	hub           RealtimeHub
 }
 
 // RealtimeHub é a parte do hub de que a camada HTTP precisa: abrir
 // conexões, registrá-las e enviar notificações originadas no REST.
 type RealtimeHub interface {
-	NewClient(userID int64, conn *websocket.Conn) *hub.Client
+	NewClient(userID int64, connection *websocket.Conn) *hub.Client
 	Register(client *hub.Client)
 	Unregister(client *hub.Client)
-	Submit(ctx context.Context, client *hub.Client, env ws.Envelope, rawSize int) error
+	Submit(requestContext context.Context, client *hub.Client, envelope ws.Envelope, rawSize int) error
 	IsOnline(userID int64) bool
-	Notify(ctx context.Context, n hub.Notification)
+	Notify(requestContext context.Context, notification hub.Notification)
 }
 
 // SetHub conecta o hub de tempo real. É definido depois da construção
 // porque o próprio hub precisa do store, e porque os testes que não
 // exercitam o caminho WebSocket podem deixá-lo nil.
-func (s *Server) SetHub(h RealtimeHub) {
-	s.hub = h
-	s.presence = h
+func (server *Server) SetHub(realtimeHub RealtimeHub) {
+	server.hub = realtimeHub
+	server.presence = realtimeHub
 }
 
 // NewServer monta a camada HTTP.
-func NewServer(cfg config.Config, store *db.Store, hasher *auth.Hasher, issuer *auth.TokenIssuer) *Server {
+func NewServer(configuration config.Config, store *db.Store, hasher *auth.Hasher, issuer *auth.TokenIssuer) *Server {
 	return &Server{
-		cfg:       cfg,
-		store:     store,
-		hasher:    hasher,
-		issuer:    issuer,
-		validator: issuer,
+		configuration: configuration,
+		store:         store,
+		hasher:        hasher,
+		issuer:        issuer,
+		validator:     issuer,
 	}
 }
 
 // SetPresence conecta a fonte de presença usada para marcar usuários e
 // membros com seu estado online.
-func (s *Server) SetPresence(p Presence) {
-	s.presence = p
+func (server *Server) SetPresence(presence Presence) {
+	server.presence = presence
 }
 
 // isOnline informa o estado online de um usuário, com false como padrão
 // quando nenhuma fonte de presença está conectada.
-func (s *Server) isOnline(userID int64) bool {
-	if s.presence == nil {
+func (server *Server) isOnline(userID int64) bool {
+	if server.presence == nil {
 		return false
 	}
-	return s.presence.IsOnline(userID)
+	return server.presence.IsOnline(userID)
 }
 
 // Routes monta o roteador com todos os endpoints registrados.
 //
 // Os padrões do Go 1.22+ trazem o método e os curingas, então o próprio
 // mux rejeita um método errado com 405 e o handler lê o curinga com
-// r.PathValue. Nenhum roteador de terceiros é necessário.
+// request.PathValue. Nenhum roteador de terceiros é necessário.
 //
 // A autenticação é aplicada aqui como um invólucro da subárvore protegida,
 // e não dentro de cada handler, então deixar uma rota nova desprotegida
 // é um ato deliberado, e não um descuido.
-func (s *Server) Routes() http.Handler {
-	mux := http.NewServeMux()
+func (server *Server) Routes() http.Handler {
+	router := http.NewServeMux()
 
 	// Públicas.
-	mux.HandleFunc("GET /api/health", s.handleHealth)
-	mux.HandleFunc("GET /ws", s.handleWS)
-	mux.HandleFunc("POST /api/auth/register", s.handleRegister)
-	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	router.HandleFunc("GET /api/health", server.handleHealth)
+	router.HandleFunc("GET /ws", server.handleWS)
+	router.HandleFunc("POST /api/auth/register", server.handleRegister)
+	router.HandleFunc("POST /api/auth/login", server.handleLogin)
 
 	// Protegidas: tudo abaixo exige um bearer token válido.
 	protected := http.NewServeMux()
-	protected.HandleFunc("GET /api/users", s.handleSearchUsers)
-	protected.HandleFunc("GET /api/conversations", s.handleListConversations)
-	protected.HandleFunc("POST /api/conversations", s.handleCreateConversation)
-	protected.HandleFunc("POST /api/conversations/{id}/members", s.handleAddMembers)
-	protected.HandleFunc("DELETE /api/conversations/{id}/members/{userId}", s.handleRemoveMember)
-	protected.HandleFunc("GET /api/conversations/{id}/messages", s.handleListMessages)
+	protected.HandleFunc("GET /api/users", server.handleSearchUsers)
+	protected.HandleFunc("GET /api/conversations", server.handleListConversations)
+	protected.HandleFunc("POST /api/conversations", server.handleCreateConversation)
+	protected.HandleFunc("POST /api/conversations/{id}/members", server.handleAddMembers)
+	protected.HandleFunc("DELETE /api/conversations/{id}/members/{userId}", server.handleRemoveMember)
+	protected.HandleFunc("GET /api/conversations/{id}/messages", server.handleListMessages)
 
-	mux.Handle("/api/users", s.authenticate(protected))
-	mux.Handle("/api/users/", s.authenticate(protected))
-	mux.Handle("/api/conversations", s.authenticate(protected))
-	mux.Handle("/api/conversations/", s.authenticate(protected))
+	router.Handle("/api/users", server.authenticate(protected))
+	router.Handle("/api/users/", server.authenticate(protected))
+	router.Handle("/api/conversations", server.authenticate(protected))
+	router.Handle("/api/conversations/", server.authenticate(protected))
 
-	return mux
+	return router
 }
 
 // contextKey é um tipo não exportado para a chave de contexto do ID do
@@ -149,47 +149,47 @@ var userIDKey = contextKey{}
 // httputil para as respostas de erro, então httputil não pode importar
 // middleware de volta sem um ciclo. A camada HTTP tem a própria cópia e
 // UserFromContext a lê.
-func (s *Server) authenticate(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.validator == nil {
-			WriteError(w, http.StatusServiceUnavailable,
+func (server *Server) authenticate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if server.validator == nil {
+			WriteError(writer, http.StatusServiceUnavailable,
 				"not_configured", "authentication is not configured")
 			return
 		}
 
-		raw, err := auth.BearerToken(r.Header.Get("Authorization"))
-		if err != nil {
-			WriteError(w, http.StatusUnauthorized,
+		rawText, failure := auth.BearerToken(request.Header.Get("Authorization"))
+		if failure != nil {
+			WriteError(writer, http.StatusUnauthorized,
 				"unauthorized", "missing or malformed authorization header")
 			return
 		}
 
-		userID, err := s.validator.ValidateToken(raw)
-		if err != nil {
-			WriteError(w, http.StatusUnauthorized,
+		userID, failure := server.validator.ValidateToken(rawText)
+		if failure != nil {
+			WriteError(writer, http.StatusUnauthorized,
 				"unauthorized", "invalid or expired token")
 			return
 		}
 
-		ctx := context.WithValue(r.Context(), userIDKey, userID)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		requestContext := context.WithValue(request.Context(), userIDKey, userID)
+		next.ServeHTTP(writer, request.WithContext(requestContext))
 	})
 }
 
 // UserFromContext devolve o ID do usuário autenticado e se ele estava
 // presente. Os handlers respondem 401 quando ele falta, o que indica uma
 // rota registrada fora da subárvore protegida.
-func UserFromContext(ctx context.Context) (int64, bool) {
-	userID, ok := ctx.Value(userIDKey).(int64)
-	return userID, ok
+func UserFromContext(requestContext context.Context) (int64, bool) {
+	userID, found := requestContext.Value(userIDKey).(int64)
+	return userID, found
 }
 
 // currentUser obtém o ID do usuário autenticado ou escreve 401 e devolve
 // false, o que mantém idênticas as primeiras linhas de todo handler.
-func (s *Server) currentUser(w http.ResponseWriter, r *http.Request) (int64, bool) {
-	userID, ok := UserFromContext(r.Context())
-	if !ok {
-		WriteError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+func (server *Server) currentUser(writer http.ResponseWriter, request *http.Request) (int64, bool) {
+	userID, found := UserFromContext(request.Context())
+	if !found {
+		WriteError(writer, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return 0, false
 	}
 	return userID, true
@@ -197,11 +197,11 @@ func (s *Server) currentUser(w http.ResponseWriter, r *http.Request) (int64, boo
 
 // logRequestError registra uma falha ocorrida ao tratar uma requisição,
 // para que um 500 nos logs possa ser rastreado até a causa.
-func logRequestError(r *http.Request, code string, err error) {
+func logRequestError(request *http.Request, code string, failure error) {
 	slog.Error("request failed",
 		"code", code,
-		"method", r.Method,
-		"path", r.URL.Path,
-		"error", err,
+		"method", request.Method,
+		"path", request.URL.Path,
+		"error", failure,
 	)
 }

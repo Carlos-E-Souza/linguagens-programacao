@@ -1,4 +1,4 @@
-import { h, setText } from '../utils/dom.js';
+import { buildElement, setText } from '../utils/dom.js';
 import { createMemberPicker } from './member-picker.js';
 import { createModal } from './modal.js';
 
@@ -10,7 +10,7 @@ const MAX_NAME_CHARS = 64;
  * props: { search(term), onCreate(name, memberIds) → Promise (rejeita com Error exibível), onClose() }
  */
 export function createGroupModal(props) {
-  const nameInput = h('input', {
+  const nameInput = buildElement('input', {
     class: 'field__input',
     id: 'group-name',
     type: 'text',
@@ -18,10 +18,10 @@ export function createGroupModal(props) {
     autocomplete: 'off',
     placeholder: 'Ex.: Projeto de LP',
   });
-  const nameField = h(
+  const nameField = buildElement(
     'div',
     { class: 'field' },
-    h('label', { class: 'field__label', for: 'group-name' }, 'Nome do grupo'),
+    buildElement('label', { class: 'field__label', for: 'group-name' }, 'Nome do grupo'),
     nameInput,
   );
   const picker = createMemberPicker({
@@ -29,10 +29,10 @@ export function createGroupModal(props) {
     label: 'Adicionar pessoas',
     onChange: refresh,
   });
-  const error = h('p', { class: 'modal__error', role: 'alert', hidden: true });
-  const cancel = h('button', { class: 'button button--secondary', type: 'button', on: { click: () => props.onClose() } }, 'Cancelar');
-  const create = h('button', { class: 'button button--primary', type: 'submit', form: 'group-form' }, 'Criar grupo');
-  const form = h('form', { class: 'modal__form', id: 'group-form', on: { submit: onSubmit } }, nameField, picker.el, error);
+  const error = buildElement('p', { class: 'modal__error', role: 'alert', hidden: true });
+  const cancel = buildElement('button', { class: 'button button--secondary', type: 'button', on: { click: () => props.onClose() } }, 'Cancelar');
+  const create = buildElement('button', { class: 'button button--primary', type: 'submit', form: 'group-form' }, 'Criar grupo');
+  const form = buildElement('form', { class: 'modal__form', id: 'group-form', on: { submit: onSubmit } }, nameField, picker.element, error);
 
   const modal = createModal({
     title: 'Novo grupo',
@@ -56,7 +56,7 @@ export function createGroupModal(props) {
   async function onSubmit(event) {
     event.preventDefault();
     const name = nameInput.value.trim();
-    const members = picker.selected().map((u) => u.id);
+    const members = picker.selected().map((user) => user.id);
     if (busy || !name || members.length === 0) return;
     busy = true;
     nameInput.disabled = true;
@@ -66,19 +66,19 @@ export function createGroupModal(props) {
     refresh();
     try {
       await props.onCreate(name, members);
-    } catch (err) {
+    } catch (caughtError) {
       busy = false;
       nameInput.disabled = false;
       picker.update({ disabled: false });
       setText(create, 'Criar grupo');
-      showError(err?.message || 'Não foi possível criar o grupo.');
+      showError(caughtError?.message || 'Não foi possível criar o grupo.');
       refresh();
     }
   }
 
   refresh();
   return {
-    el: modal.el,
+    element: modal.element,
     update() {},
     open() {
       modal.open();

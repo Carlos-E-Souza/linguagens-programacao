@@ -23,7 +23,7 @@ type queued struct {
 // de uma interface estreita mantém o pool alheio ao resto da camada de
 // dados e fácil de testar com um dublê.
 type batchWriter interface {
-	InsertMessages(ctx context.Context, messages []models.Message) ([]models.Message, error)
+	InsertMessages(requestContext context.Context, messages []models.Message) ([]models.Message, error)
 }
 
 // Pool grava mensagens no banco em segundo plano.
@@ -39,9 +39,9 @@ type Pool struct {
 	flushEvery  time.Duration
 	enqueueWait time.Duration
 
-	wg      sync.WaitGroup
-	closeMu sync.Mutex
-	closed  bool
+	waitGroup  sync.WaitGroup
+	closeMutex sync.Mutex
+	closed     bool
 }
 
 // Options configura um Pool.
@@ -77,35 +77,35 @@ func DefaultOptions(queueSize, workers int) Options {
 // workers é Shutdown, que drena a fila primeiro. Um contexto cancelável
 // aqui já fez os workers saírem no SIGTERM enquanto o hub ainda
 // confirmava mensagens, perdendo tudo o que restava na fila.
-func NewPool(writer batchWriter, opts Options) *Pool {
-	if opts.Workers < 1 {
-		opts.Workers = 1
+func NewPool(writer batchWriter, options Options) *Pool {
+	if options.Workers < 1 {
+		options.Workers = 1
 	}
-	if opts.QueueSize < 1 {
-		opts.QueueSize = 1
+	if options.QueueSize < 1 {
+		options.QueueSize = 1
 	}
-	if opts.BatchSize < 1 {
-		opts.BatchSize = 1
+	if options.BatchSize < 1 {
+		options.BatchSize = 1
 	}
-	if opts.FlushEvery <= 0 {
-		opts.FlushEvery = 200 * time.Millisecond
+	if options.FlushEvery <= 0 {
+		options.FlushEvery = 200 * time.Millisecond
 	}
 
-	p := &Pool{
+	pool := &Pool{
 		writer:      writer,
-		queue:       make(chan queued, opts.QueueSize),
-		workers:     opts.Workers,
-		batchSize:   opts.BatchSize,
-		flushEvery:  opts.FlushEvery,
-		enqueueWait: opts.EnqueueWait,
+		queue:       make(chan queued, options.QueueSize),
+		workers:     options.Workers,
+		batchSize:   options.BatchSize,
+		flushEvery:  options.FlushEvery,
+		enqueueWait: options.EnqueueWait,
 	}
 
-	for i := 0; i < opts.Workers; i++ {
-		p.wg.Add(1)
-		go p.worker(i)
+	for index := 0; index < options.Workers; index++ {
+		pool.waitGroup.Add(1)
+		go pool.worker(index)
 	}
 
-	return p
+	return pool
 }
 
 // Enqueue entrega uma mensagem aos workers e devolve um canal que recebe
@@ -120,38 +120,38 @@ func NewPool(writer batchWriter, opts Options) *Pool {
 // Quando a fila está cheia, ele espera, aplicando backpressure ao hub em
 // vez de descartar a mensagem: uma mensagem confirmada precisa chegar ao
 // banco em algum momento.
-func (p *Pool) Enqueue(ctx context.Context, msg models.Message) (<-chan models.Message, error) {
+func (pool *Pool) Enqueue(requestContext context.Context, message models.Message) (<-chan models.Message, error) {
 	// Com buffer para que o worker sempre consiga entregar o resultado e
 	// seguir em frente, mesmo que quem chamou não se importe mais com ele.
 	stored := make(chan models.Message, 1)
 
-	p.closeMu.Lock()
-	closed := p.closed
-	p.closeMu.Unlock()
+	pool.closeMutex.Lock()
+	closed := pool.closed
+	pool.closeMutex.Unlock()
 
 	if closed {
 		return nil, errors.New("store: pool is closed")
 	}
 
-	item := queued{message: msg, stored: stored}
+	item := queued{message: message, stored: stored}
 
-	if p.enqueueWait <= 0 {
+	if pool.enqueueWait <= 0 {
 		select {
-		case p.queue <- item:
+		case pool.queue <- item:
 			return stored, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-requestContext.Done():
+			return nil, requestContext.Err()
 		}
 	}
 
-	timer := time.NewTimer(p.enqueueWait)
+	timer := time.NewTimer(pool.enqueueWait)
 	defer timer.Stop()
 
 	select {
-	case p.queue <- item:
+	case pool.queue <- item:
 		return stored, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	case <-requestContext.Done():
+		return nil, requestContext.Err()
 	case <-timer.C:
 		return nil, errors.New("store: persistence queue is full")
 	}
@@ -159,33 +159,33 @@ func (p *Pool) Enqueue(ctx context.Context, msg models.Message) (<-chan models.M
 
 // worker consome a fila, agrupa em lotes e grava. Só retorna quando a
 // fila está fechada e totalmente drenada.
-func (p *Pool) worker(id int) {
-	defer p.wg.Done()
+func (pool *Pool) worker(workerID int) {
+	defer pool.waitGroup.Done()
 
-	ticker := time.NewTicker(p.flushEvery)
+	ticker := time.NewTicker(pool.flushEvery)
 	defer ticker.Stop()
 
-	batch := make([]queued, 0, p.batchSize)
+	batch := make([]queued, 0, pool.batchSize)
 
 	flush := func() {
 		if len(batch) == 0 {
 			return
 		}
 
-		p.persistBatch(id, batch)
+		pool.persistBatch(workerID, batch)
 		batch = batch[:0]
 	}
 
 	for {
 		select {
-		case item, ok := <-p.queue:
-			if !ok {
+		case item, found := <-pool.queue:
+			if !found {
 				flush()
 				return
 			}
 
 			batch = append(batch, item)
-			if len(batch) >= p.batchSize {
+			if len(batch) >= pool.batchSize {
 				flush()
 			}
 
@@ -203,19 +203,19 @@ func (p *Pool) worker(id int) {
 // concluir estas gravações. Todo aguardante recebe resposta nos dois
 // caminhos, então quem está bloqueado no canal de resultado nunca fica
 // pendurado.
-func (p *Pool) persistBatch(workerID int, batch []queued) {
-	writeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (pool *Pool) persistBatch(workerID int, batch []queued) {
+	writeContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	messages := make([]models.Message, len(batch))
-	for i, item := range batch {
-		messages[i] = item.message
+	for index, item := range batch {
+		messages[index] = item.message
 	}
 
-	stored, err := p.writeWithRetry(writeCtx, messages)
-	if err != nil {
+	stored, failure := pool.writeWithRetry(writeContext, messages)
+	if failure != nil {
 		slog.Error("persistence failed, messages lost",
-			"worker", workerID, "count", len(batch), "error", err)
+			"worker", workerID, "count", len(batch), "error", failure)
 
 		// Quem chamou recebe uma resposta vazia em vez de ficar
 		// bloqueado: um valor zero significa "não gravada", que o hub
@@ -229,19 +229,19 @@ func (p *Pool) persistBatch(workerID int, batch []queued) {
 	// O gravador devolve só as linhas que de fato inseriu, em ordem, então
 	// as duplicatas são casadas pelo client_id e não pela posição.
 	byClientID := make(map[string]models.Message, len(stored))
-	for _, msg := range stored {
-		byClientID[msg.ClientID] = msg
+	for _, message := range stored {
+		byClientID[message.ClientID] = message
 	}
 
 	for _, item := range batch {
-		msg, ok := byClientID[item.message.ClientID]
-		if !ok {
+		message, found := byClientID[item.message.ClientID]
+		if !found {
 			// Uma duplicata: a linha já existia de uma inserção anterior,
 			// então nenhum ID novo é informado.
 			item.stored <- models.Message{}
 			continue
 		}
-		item.stored <- msg
+		item.stored <- message
 	}
 }
 
@@ -250,29 +250,29 @@ func (p *Pool) persistBatch(workerID int, batch []queued) {
 // Uma disputa momentânea por trava vale nova tentativa; uma falha
 // permanente é registrada no log com o lote inteiro, para que os dados ao
 // menos possam ser recuperados à mão.
-func (p *Pool) writeWithRetry(ctx context.Context, batch []models.Message) ([]models.Message, error) {
+func (pool *Pool) writeWithRetry(requestContext context.Context, batch []models.Message) ([]models.Message, error) {
 	const attempts = 3
 
 	backoff := 50 * time.Millisecond
-	var lastErr error
+	var lastError error
 
-	for i := 0; i < attempts; i++ {
-		inserted, err := p.writer.InsertMessages(ctx, batch)
-		if err == nil {
+	for index := 0; index < attempts; index++ {
+		inserted, failure := pool.writer.InsertMessages(requestContext, batch)
+		if failure == nil {
 			slog.Debug("batch persisted", "count", len(inserted), "batch", len(batch))
 			return inserted, nil
 		}
-		lastErr = err
+		lastError = failure
 
 		select {
-		case <-ctx.Done():
-			return nil, lastErr
+		case <-requestContext.Done():
+			return nil, lastError
 		case <-time.After(backoff):
 		}
 		backoff *= 2
 	}
 
-	return nil, lastErr
+	return nil, lastError
 }
 
 // Shutdown para de aceitar novas mensagens e espera a fila ser drenada.
@@ -280,19 +280,19 @@ func (p *Pool) writeWithRetry(ctx context.Context, batch []models.Message) ([]mo
 // Fechar o canal é o que avisa os workers para terminar: cada um despacha
 // o lote pendente antes de retornar, então um desligamento gracioso não
 // perde nada do que foi aceito.
-func (p *Pool) Shutdown(ctx context.Context) error {
-	p.closeMu.Lock()
-	if p.closed {
-		p.closeMu.Unlock()
+func (pool *Pool) Shutdown(requestContext context.Context) error {
+	pool.closeMutex.Lock()
+	if pool.closed {
+		pool.closeMutex.Unlock()
 		return nil
 	}
-	p.closed = true
-	close(p.queue)
-	p.closeMu.Unlock()
+	pool.closed = true
+	close(pool.queue)
+	pool.closeMutex.Unlock()
 
 	done := make(chan struct{})
 	go func() {
-		p.wg.Wait()
+		pool.waitGroup.Wait()
 		close(done)
 	}()
 
@@ -300,7 +300,7 @@ func (p *Pool) Shutdown(ctx context.Context) error {
 	case <-done:
 		slog.Info("persistence pool drained")
 		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	case <-requestContext.Done():
+		return requestContext.Err()
 	}
 }

@@ -17,392 +17,392 @@ import (
 	"github.com/Carlos-E-Souza/linguagens-programacao/teste-carga/internal/protocol"
 )
 
-func TestWSURL(t *testing.T) {
+func TestWSURL(test *testing.T) {
 	cases := map[string]string{
 		"http://h:8080":  "ws://h:8080/ws",
 		"https://h":      "wss://h/ws",
 		"http://h:8080/": "ws://h:8080/ws",
 	}
-	for in, want := range cases {
-		got, err := WSURL(in)
-		if err != nil || got != want {
-			t.Fatalf("WSURL(%q) = %q, %v; esperado %q", in, got, err, want)
+	for input, want := range cases {
+		got, failure := WSURL(input)
+		if failure != nil || got != want {
+			test.Fatalf("WSURL(%q) = %q, %v; esperado %q", input, got, failure, want)
 		}
 	}
-	if _, err := WSURL("ftp://h"); err == nil {
-		t.Fatal("esperava erro para ftp://")
+	if _, failure := WSURL("ftp://h"); failure == nil {
+		test.Fatal("esperava erro para ftp://")
 	}
 }
 
 // request guarda o que o servidor falso recebeu.
 type request struct {
-	method, path, auth string
-	body               map[string]any
+	method, path, authorization string
+	body                        map[string]any
 }
 
-func fakeREST(t *testing.T, status int, reply string) (*REST, *request) {
-	t.Helper()
+func fakeREST(test *testing.T, status int, reply string) (*REST, *request) {
+	test.Helper()
 	got := &request{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got.method, got.path, got.auth = r.Method, r.URL.Path, r.Header.Get("Authorization")
-		_ = json.NewDecoder(r.Body).Decode(&got.body)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(reply))
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, httpRequest *http.Request) {
+		got.method, got.path, got.authorization = httpRequest.Method, httpRequest.URL.Path, httpRequest.Header.Get("Authorization")
+		_ = json.NewDecoder(httpRequest.Body).Decode(&got.body)
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(status)
+		_, _ = writer.Write([]byte(reply))
 	}))
-	t.Cleanup(srv.Close)
-	return &REST{BaseURL: srv.URL, HTTP: srv.Client()}, got
+	test.Cleanup(server.Close)
+	return &REST{BaseURL: server.URL, HTTP: server.Client()}, got
 }
 
-func TestRESTFlow(t *testing.T) {
-	ctx := context.Background()
+func TestRESTFlow(test *testing.T) {
+	requestContext := context.Background()
 
-	c, got := fakeREST(t, http.StatusCreated, `{"id":7,"username":"carga_u000"}`)
-	created, err := c.EnsureUser(ctx, "carga_u000", "carga-senha-123")
-	if err != nil || !created {
-		t.Fatalf("EnsureUser = %v, %v", created, err)
+	restClient, got := fakeREST(test, http.StatusCreated, `{"id":7,"username":"carga_u000"}`)
+	created, failure := restClient.EnsureUser(requestContext, "carga_u000", "carga-senha-123")
+	if failure != nil || !created {
+		test.Fatalf("EnsureUser = %v, %v", created, failure)
 	}
 	if got.method != "POST" || got.path != "/api/auth/register" || got.body["username"] != "carga_u000" ||
 		got.body["display_name"] != "carga_u000" || got.body["password"] != "carga-senha-123" {
-		t.Fatalf("register inesperado: %+v", got)
+		test.Fatalf("register inesperado: %+v", got)
 	}
 
-	c, got = fakeREST(t, http.StatusOK, `{"token":"t","user":{"id":7}}`)
-	token, id, err := c.Login(ctx, "carga_u000", "carga-senha-123")
-	if err != nil || token != "t" || id != 7 {
-		t.Fatalf("Login = %q, %d, %v", token, id, err)
+	restClient, got = fakeREST(test, http.StatusOK, `{"token":"t","user":{"id":7}}`)
+	token, userID, failure := restClient.Login(requestContext, "carga_u000", "carga-senha-123")
+	if failure != nil || token != "t" || userID != 7 {
+		test.Fatalf("Login = %q, %d, %v", token, userID, failure)
 	}
 	if got.method != "POST" || got.path != "/api/auth/login" || got.body["username"] != "carga_u000" {
-		t.Fatalf("login inesperado: %+v", got)
+		test.Fatalf("login inesperado: %+v", got)
 	}
 
-	c, got = fakeREST(t, http.StatusCreated, `{"id":9}`)
-	convID, err := c.CreateConversation(ctx, "t", "group", "carga_g00", []int64{2, 3})
-	if err != nil || convID != 9 {
-		t.Fatalf("CreateConversation = %d, %v", convID, err)
+	restClient, got = fakeREST(test, http.StatusCreated, `{"id":9}`)
+	conversationID, failure := restClient.CreateConversation(requestContext, "t", "group", "carga_g00", []int64{2, 3})
+	if failure != nil || conversationID != 9 {
+		test.Fatalf("CreateConversation = %d, %v", conversationID, failure)
 	}
-	if got.path != "/api/conversations" || got.auth != "Bearer t" || got.body["type"] != "group" || got.body["name"] != "carga_g00" {
-		t.Fatalf("create inesperado: %+v", got)
+	if got.path != "/api/conversations" || got.authorization != "Bearer t" || got.body["type"] != "group" || got.body["name"] != "carga_g00" {
+		test.Fatalf("create inesperado: %+v", got)
 	}
 	if members, _ := got.body["members"].([]any); len(members) != 2 {
-		t.Fatalf("members = %v", got.body["members"])
+		test.Fatalf("members = %v", got.body["members"])
 	}
 
-	c, got = fakeREST(t, http.StatusOK, `[{"id":9,"type":"group","name":"carga_g00","members":[{"user_id":1},{"user_id":2}]}]`)
-	list, err := c.ListConversations(ctx, "t")
-	if err != nil || len(list) != 1 || list[0].Name != "carga_g00" || len(list[0].Members) != 2 || list[0].Members[1].UserID != 2 {
-		t.Fatalf("ListConversations = %+v, %v", list, err)
+	restClient, got = fakeREST(test, http.StatusOK, `[{"id":9,"type":"group","name":"carga_g00","members":[{"user_id":1},{"user_id":2}]}]`)
+	list, failure := restClient.ListConversations(requestContext, "t")
+	if failure != nil || len(list) != 1 || list[0].Name != "carga_g00" || len(list[0].Members) != 2 || list[0].Members[1].UserID != 2 {
+		test.Fatalf("ListConversations = %+v, %v", list, failure)
 	}
-	if got.method != "GET" || got.auth != "Bearer t" {
-		t.Fatalf("list inesperado: %+v", got)
+	if got.method != "GET" || got.authorization != "Bearer t" {
+		test.Fatalf("list inesperado: %+v", got)
 	}
 }
 
-func TestEnsureUserExisting(t *testing.T) {
-	c, _ := fakeREST(t, http.StatusConflict, `{"code":"username_taken","message":"x"}`)
-	created, err := c.EnsureUser(context.Background(), "carga_u000", "carga-senha-123")
-	if err != nil || created {
-		t.Fatalf("EnsureUser com usuário existente = %v, %v", created, err)
+func TestEnsureUserExisting(test *testing.T) {
+	restClient, _ := fakeREST(test, http.StatusConflict, `{"code":"username_taken","message":"x"}`)
+	created, failure := restClient.EnsureUser(context.Background(), "carga_u000", "carga-senha-123")
+	if failure != nil || created {
+		test.Fatalf("EnsureUser com usuário existente = %v, %v", created, failure)
 	}
 
-	c, _ = fakeREST(t, http.StatusConflict, `{"code":"other","message":"x"}`)
-	if _, err := c.EnsureUser(context.Background(), "carga_u000", "carga-senha-123"); err == nil {
-		t.Fatal("409 com outro código deveria ser erro")
-	}
-}
-
-func TestRESTErrorStatus(t *testing.T) {
-	c, _ := fakeREST(t, http.StatusInternalServerError, `{"code":"internal_error","message":"x"}`)
-	_, _, err := c.Login(context.Background(), "a", "b")
-	if err == nil || !strings.Contains(err.Error(), "500") {
-		t.Fatalf("erro = %v, esperado contendo 500", err)
+	restClient, _ = fakeREST(test, http.StatusConflict, `{"code":"other","message":"x"}`)
+	if _, failure := restClient.EnsureUser(context.Background(), "carga_u000", "carga-senha-123"); failure == nil {
+		test.Fatal("409 com outro código deveria ser erro")
 	}
 }
 
-func remote(id int64, kind, name string, members ...int64) RemoteConversation {
-	rc := RemoteConversation{ID: id, Type: kind, Name: name}
-	for _, m := range members {
-		rc.Members = append(rc.Members, RemoteMember{UserID: m})
+func TestRESTErrorStatus(test *testing.T) {
+	restClient, _ := fakeREST(test, http.StatusInternalServerError, `{"code":"internal_error","message":"x"}`)
+	_, _, failure := restClient.Login(context.Background(), "a", "b")
+	if failure == nil || !strings.Contains(failure.Error(), "500") {
+		test.Fatalf("erro = %v, esperado contendo 500", failure)
 	}
-	return rc
 }
 
-func TestEnsureGroupReuse(t *testing.T) {
+func remote(conversationID int64, kind, name string, members ...int64) RemoteConversation {
+	remoteConversation := RemoteConversation{ID: conversationID, Type: kind, Name: name}
+	for _, memberID := range members {
+		remoteConversation.Members = append(remoteConversation.Members, RemoteMember{UserID: memberID})
+	}
+	return remoteConversation
+}
+
+func TestEnsureGroupReuse(test *testing.T) {
 	existing := []RemoteConversation{
 		remote(4, "direct", "", 1, 2),
 		remote(9, "group", "carga_g00", 3, 1, 2),
 	}
-	id, found, err := EnsureGroup(existing, "carga_g00", []int64{1, 2, 3})
-	if err != nil || !found || id != 9 {
-		t.Fatalf("EnsureGroup = %d, %v, %v", id, found, err)
+	conversationID, found, failure := EnsureGroup(existing, "carga_g00", []int64{1, 2, 3})
+	if failure != nil || !found || conversationID != 9 {
+		test.Fatalf("EnsureGroup = %d, %v, %v", conversationID, found, failure)
 	}
-	_, found, err = EnsureGroup(existing, "carga_g01", []int64{1, 2, 3})
-	if err != nil || found {
-		t.Fatalf("grupo inexistente: found=%v err=%v", found, err)
+	_, found, failure = EnsureGroup(existing, "carga_g01", []int64{1, 2, 3})
+	if failure != nil || found {
+		test.Fatalf("grupo inexistente: found=%v err=%v", found, failure)
 	}
 }
 
-func TestEnsureGroupMismatch(t *testing.T) {
+func TestEnsureGroupMismatch(test *testing.T) {
 	existing := []RemoteConversation{remote(9, "group", "carga_g00", 1, 2, 3)}
-	_, _, err := EnsureGroup(existing, "carga_g00", []int64{1, 2, 4})
-	if !errors.Is(err, ErrGroupMismatch) {
-		t.Fatalf("erro = %v, esperado ErrGroupMismatch", err)
+	_, _, failure := EnsureGroup(existing, "carga_g00", []int64{1, 2, 4})
+	if !errors.Is(failure, ErrGroupMismatch) {
+		test.Fatalf("erro = %v, esperado ErrGroupMismatch", failure)
 	}
 }
 
 // fakeWS responde a cada message.send com ack e message.new (de outro
 // remetente) e guarda os recibos recebidos.
 type fakeWS struct {
-	mu       sync.Mutex
-	auth     string
-	receipts []protocol.Envelope
-	shutdown bool
+	mutex         sync.Mutex
+	authorization string
+	receipts      []protocol.Envelope
+	shutdown      bool
 }
 
-func (f *fakeWS) handler(t *testing.T) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		f.auth = r.Header.Get("Authorization")
-		shutdown := f.shutdown
-		f.mu.Unlock()
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			t.Errorf("accept: %v", err)
+func (fakeServer *fakeWS) handler(test *testing.T) http.HandlerFunc {
+	return func(writer http.ResponseWriter, httpRequest *http.Request) {
+		fakeServer.mutex.Lock()
+		fakeServer.authorization = httpRequest.Header.Get("Authorization")
+		shutdown := fakeServer.shutdown
+		fakeServer.mutex.Unlock()
+		connection, failure := websocket.Accept(writer, httpRequest, nil)
+		if failure != nil {
+			test.Errorf("accept: %v", failure)
 			return
 		}
-		defer conn.CloseNow()
-		ctx := r.Context()
+		defer connection.CloseNow()
+		requestContext := httpRequest.Context()
 		if shutdown {
-			_ = writeEnvelope(ctx, conn, protocol.TypeServerShutdown, nil)
+			_ = writeEnvelope(requestContext, connection, protocol.TypeServerShutdown, nil)
 			time.Sleep(50 * time.Millisecond)
 			return
 		}
 		for {
-			_, data, err := conn.Read(ctx)
-			if err != nil {
+			_, data, failure := connection.Read(requestContext)
+			if failure != nil {
 				return
 			}
-			var env protocol.Envelope
-			_ = json.Unmarshal(data, &env)
-			switch env.Type {
+			var envelope protocol.Envelope
+			_ = json.Unmarshal(data, &envelope)
+			switch envelope.Type {
 			case protocol.TypeMessageSend:
-				var p protocol.SendPayload
-				_ = json.Unmarshal(env.Data, &p)
-				_ = writeEnvelope(ctx, conn, protocol.TypeMessageAck, protocol.AckPayload{ClientID: p.ClientID, ID: 1, ConversationID: p.ConversationID, Sequence: 3})
-				_ = writeEnvelope(ctx, conn, protocol.TypeMessageNew, protocol.Message{ID: 2, ConversationID: p.ConversationID, Sequence: 4, SenderID: 99, ClientID: "outro"})
+				var sendPayload protocol.SendPayload
+				_ = json.Unmarshal(envelope.Data, &sendPayload)
+				_ = writeEnvelope(requestContext, connection, protocol.TypeMessageAck, protocol.AckPayload{ClientID: sendPayload.ClientID, ID: 1, ConversationID: sendPayload.ConversationID, Sequence: 3})
+				_ = writeEnvelope(requestContext, connection, protocol.TypeMessageNew, protocol.Message{ID: 2, ConversationID: sendPayload.ConversationID, Sequence: 4, SenderID: 99, ClientID: "outro"})
 			case protocol.TypeMessageDelivered, protocol.TypeMessageRead:
-				f.mu.Lock()
-				f.receipts = append(f.receipts, env)
-				f.mu.Unlock()
+				fakeServer.mutex.Lock()
+				fakeServer.receipts = append(fakeServer.receipts, envelope)
+				fakeServer.mutex.Unlock()
 			}
 		}
 	}
 }
 
-func writeEnvelope(ctx context.Context, conn *websocket.Conn, kind string, payload any) error {
-	env, err := protocol.NewEnvelope(kind, payload)
-	if err != nil {
-		return err
+func writeEnvelope(requestContext context.Context, connection *websocket.Conn, kind string, payload any) error {
+	envelope, failure := protocol.NewEnvelope(kind, payload)
+	if failure != nil {
+		return failure
 	}
-	data, _ := json.Marshal(env)
-	return conn.Write(ctx, websocket.MessageText, data)
+	data, _ := json.Marshal(envelope)
+	return connection.Write(requestContext, websocket.MessageText, data)
 }
 
-func eventually(t *testing.T, cond func() bool) {
-	t.Helper()
+func eventually(test *testing.T, condition func() bool) {
+	test.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if cond() {
+		if condition() {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("condição não atingida em 2s")
+	test.Fatal("condição não atingida em 2s")
 }
 
-func TestUserSendAndReceive(t *testing.T) {
-	f := &fakeWS{}
-	srv := httptest.NewServer(f.handler(t))
-	defer srv.Close()
-	wsURL, _ := WSURL(srv.URL)
+func TestUserSendAndReceive(test *testing.T) {
+	fakeServer := &fakeWS{}
+	server := httptest.NewServer(fakeServer.handler(test))
+	defer server.Close()
+	wsURL, _ := WSURL(server.URL)
 
-	rec := metrics.NewRecorder(time.Now())
-	u := &User{ID: 1, Token: "tok"}
-	ctx := context.Background()
-	if err := u.Connect(ctx, wsURL, rec, true); err != nil {
-		t.Fatalf("Connect: %v", err)
+	recorder := metrics.NewRecorder(time.Now())
+	user := &User{ID: 1, Token: "tok"}
+	requestContext := context.Background()
+	if failure := user.Connect(requestContext, wsURL, recorder, true); failure != nil {
+		test.Fatalf("Connect: %v", failure)
 	}
-	defer u.Close()
+	defer user.Close()
 
-	conv := UserConversation{ID: 3, Kind: "group", Recipients: []int64{2}}
-	if err := u.Send(ctx, conv, rec); err != nil {
-		t.Fatalf("Send: %v", err)
+	conversation := UserConversation{ID: 3, Kind: "group", Recipients: []int64{2}}
+	if failure := user.Send(requestContext, conversation, recorder); failure != nil {
+		test.Fatalf("Send: %v", failure)
 	}
 
-	eventually(t, func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return len(f.receipts) == 2
+	eventually(test, func() bool {
+		fakeServer.mutex.Lock()
+		defer fakeServer.mutex.Unlock()
+		return len(fakeServer.receipts) == 2
 	})
-	f.mu.Lock()
-	if f.auth != "Bearer tok" {
-		t.Fatalf("Authorization = %q", f.auth)
+	fakeServer.mutex.Lock()
+	if fakeServer.authorization != "Bearer tok" {
+		test.Fatalf("Authorization = %q", fakeServer.authorization)
 	}
-	types := []string{f.receipts[0].Type, f.receipts[1].Type}
-	var p protocol.ReceiptPayload
-	_ = json.Unmarshal(f.receipts[1].Data, &p)
-	f.mu.Unlock()
+	types := []string{fakeServer.receipts[0].Type, fakeServer.receipts[1].Type}
+	var receipt protocol.ReceiptPayload
+	_ = json.Unmarshal(fakeServer.receipts[1].Data, &receipt)
+	fakeServer.mutex.Unlock()
 	if types[0] != protocol.TypeMessageDelivered || types[1] != protocol.TypeMessageRead {
-		t.Fatalf("recibos = %v", types)
+		test.Fatalf("recibos = %v", types)
 	}
-	if p.ConversationID != 3 || p.UpToSequence != 4 {
-		t.Fatalf("recibo inesperado: %+v", p)
+	if receipt.ConversationID != 3 || receipt.UpToSequence != 4 {
+		test.Fatalf("recibo inesperado: %+v", receipt)
 	}
 
-	s := rec.Finalize()
-	if s.Sent != 1 || s.Acked != 1 || s.Disconnects != 0 {
-		t.Fatalf("resumo inesperado: %+v", s)
+	summary := recorder.Finalize()
+	if summary.Sent != 1 || summary.Acked != 1 || summary.Disconnects != 0 {
+		test.Fatalf("resumo inesperado: %+v", summary)
 	}
 }
 
-func TestUserWithoutReceipts(t *testing.T) {
-	f := &fakeWS{}
-	srv := httptest.NewServer(f.handler(t))
-	defer srv.Close()
-	wsURL, _ := WSURL(srv.URL)
+func TestUserWithoutReceipts(test *testing.T) {
+	fakeServer := &fakeWS{}
+	server := httptest.NewServer(fakeServer.handler(test))
+	defer server.Close()
+	wsURL, _ := WSURL(server.URL)
 
-	rec := metrics.NewRecorder(time.Now())
-	u := &User{ID: 1, Token: "tok"}
-	if err := u.Connect(context.Background(), wsURL, rec, false); err != nil {
-		t.Fatalf("Connect: %v", err)
+	recorder := metrics.NewRecorder(time.Now())
+	user := &User{ID: 1, Token: "tok"}
+	if failure := user.Connect(context.Background(), wsURL, recorder, false); failure != nil {
+		test.Fatalf("Connect: %v", failure)
 	}
-	_ = u.Send(context.Background(), UserConversation{ID: 3, Kind: "direct", Recipients: []int64{2}}, rec)
-	eventually(t, func() bool { return rec.Finalize().Acked == 1 })
+	_ = user.Send(context.Background(), UserConversation{ID: 3, Kind: "direct", Recipients: []int64{2}}, recorder)
+	eventually(test, func() bool { return recorder.Finalize().Acked == 1 })
 	time.Sleep(50 * time.Millisecond)
-	u.Close()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.receipts) != 0 {
-		t.Fatalf("recibos enviados com receipts=false: %d", len(f.receipts))
+	user.Close()
+	fakeServer.mutex.Lock()
+	defer fakeServer.mutex.Unlock()
+	if len(fakeServer.receipts) != 0 {
+		test.Fatalf("recibos enviados com receipts=false: %d", len(fakeServer.receipts))
 	}
-	if d := rec.Finalize().Disconnects; d != 0 {
-		t.Fatalf("Close contou desconexão: %d", d)
+	if disconnects := recorder.Finalize().Disconnects; disconnects != 0 {
+		test.Fatalf("Close contou desconexão: %d", disconnects)
 	}
 }
 
-func TestUserServerShutdown(t *testing.T) {
-	f := &fakeWS{shutdown: true}
-	srv := httptest.NewServer(f.handler(t))
-	defer srv.Close()
-	wsURL, _ := WSURL(srv.URL)
+func TestUserServerShutdown(test *testing.T) {
+	fakeServer := &fakeWS{shutdown: true}
+	server := httptest.NewServer(fakeServer.handler(test))
+	defer server.Close()
+	wsURL, _ := WSURL(server.URL)
 
-	rec := metrics.NewRecorder(time.Now())
-	u := &User{ID: 1, Token: "tok"}
-	if err := u.Connect(context.Background(), wsURL, rec, true); err != nil {
-		t.Fatalf("Connect: %v", err)
+	recorder := metrics.NewRecorder(time.Now())
+	user := &User{ID: 1, Token: "tok"}
+	if failure := user.Connect(context.Background(), wsURL, recorder, true); failure != nil {
+		test.Fatalf("Connect: %v", failure)
 	}
-	defer u.Close()
-	eventually(t, func() bool { return rec.Finalize().Disconnects == 1 })
+	defer user.Close()
+	eventually(test, func() bool { return recorder.Finalize().Disconnects == 1 })
 	time.Sleep(100 * time.Millisecond)
-	if d := rec.Finalize().Disconnects; d != 1 {
-		t.Fatalf("desconexões = %d, esperado 1", d)
+	if disconnects := recorder.Finalize().Disconnects; disconnects != 1 {
+		test.Fatalf("desconexões = %d, esperado 1", disconnects)
 	}
 }
 
 // burstWS manda n message.new seguidas na mesma conversa (de outro
 // remetente) e guarda os recibos que chegam.
-func burstWS(t *testing.T, n int, f *fakeWS) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			t.Errorf("accept: %v", err)
+func burstWS(test *testing.T, count int, fakeServer *fakeWS) http.HandlerFunc {
+	return func(writer http.ResponseWriter, httpRequest *http.Request) {
+		connection, failure := websocket.Accept(writer, httpRequest, nil)
+		if failure != nil {
+			test.Errorf("accept: %v", failure)
 			return
 		}
-		defer conn.CloseNow()
-		ctx := r.Context()
+		defer connection.CloseNow()
+		requestContext := httpRequest.Context()
 		go func() {
-			for i := 1; i <= n; i++ {
-				_ = writeEnvelope(ctx, conn, protocol.TypeMessageNew, protocol.Message{ID: int64(i), ConversationID: 3, Sequence: int64(i), SenderID: 99, ClientID: "x"})
+			for index := 1; index <= count; index++ {
+				_ = writeEnvelope(requestContext, connection, protocol.TypeMessageNew, protocol.Message{ID: int64(index), ConversationID: 3, Sequence: int64(index), SenderID: 99, ClientID: "x"})
 			}
 		}()
 		for {
-			_, data, err := conn.Read(ctx)
-			if err != nil {
+			_, data, failure := connection.Read(requestContext)
+			if failure != nil {
 				return
 			}
-			var env protocol.Envelope
-			_ = json.Unmarshal(data, &env)
-			f.mu.Lock()
-			f.receipts = append(f.receipts, env)
-			f.mu.Unlock()
+			var envelope protocol.Envelope
+			_ = json.Unmarshal(data, &envelope)
+			fakeServer.mutex.Lock()
+			fakeServer.receipts = append(fakeServer.receipts, envelope)
+			fakeServer.mutex.Unlock()
 		}
 	}
 }
 
 // Recibos são cumulativos: o cliente agrupa e manda só o maior sequence, em
 // vez de escrever dois frames por mensagem dentro do leitor.
-func TestReceiptsCoalesced(t *testing.T) {
-	f := &fakeWS{}
-	srv := httptest.NewServer(burstWS(t, 200, f))
-	defer srv.Close()
-	wsURL, _ := WSURL(srv.URL)
+func TestReceiptsCoalesced(test *testing.T) {
+	fakeServer := &fakeWS{}
+	server := httptest.NewServer(burstWS(test, 200, fakeServer))
+	defer server.Close()
+	wsURL, _ := WSURL(server.URL)
 
-	rec := metrics.NewRecorder(time.Now())
-	u := &User{ID: 1, Token: "tok"}
-	if err := u.Connect(context.Background(), wsURL, rec, true); err != nil {
-		t.Fatalf("Connect: %v", err)
+	recorder := metrics.NewRecorder(time.Now())
+	user := &User{ID: 1, Token: "tok"}
+	if failure := user.Connect(context.Background(), wsURL, recorder, true); failure != nil {
+		test.Fatalf("Connect: %v", failure)
 	}
-	defer u.Close()
+	defer user.Close()
 
 	lastRead := func() int64 {
-		f.mu.Lock()
-		defer f.mu.Unlock()
+		fakeServer.mutex.Lock()
+		defer fakeServer.mutex.Unlock()
 		var last int64
-		for _, env := range f.receipts {
-			if env.Type == protocol.TypeMessageRead {
-				var p protocol.ReceiptPayload
-				_ = json.Unmarshal(env.Data, &p)
-				last = max(last, p.UpToSequence)
+		for _, envelope := range fakeServer.receipts {
+			if envelope.Type == protocol.TypeMessageRead {
+				var receipt protocol.ReceiptPayload
+				_ = json.Unmarshal(envelope.Data, &receipt)
+				last = max(last, receipt.UpToSequence)
 			}
 		}
 		return last
 	}
-	eventually(t, func() bool { return lastRead() == 200 })
-	f.mu.Lock()
-	frames := len(f.receipts)
-	f.mu.Unlock()
+	eventually(test, func() bool { return lastRead() == 200 })
+	fakeServer.mutex.Lock()
+	frames := len(fakeServer.receipts)
+	fakeServer.mutex.Unlock()
 	if frames >= 400 {
-		t.Fatalf("%d frames de recibo para 200 mensagens; esperado agrupamento", frames)
+		test.Fatalf("%d frames de recibo para 200 mensagens; esperado agrupamento", frames)
 	}
 }
 
 // Um contexto já cancelado não pode derrubar a conexão nem registrar envio.
-func TestSendWithCanceledContext(t *testing.T) {
-	f := &fakeWS{}
-	srv := httptest.NewServer(f.handler(t))
-	defer srv.Close()
-	wsURL, _ := WSURL(srv.URL)
+func TestSendWithCanceledContext(test *testing.T) {
+	fakeServer := &fakeWS{}
+	server := httptest.NewServer(fakeServer.handler(test))
+	defer server.Close()
+	wsURL, _ := WSURL(server.URL)
 
-	rec := metrics.NewRecorder(time.Now())
-	u := &User{ID: 1, Token: "tok"}
-	if err := u.Connect(context.Background(), wsURL, rec, false); err != nil {
-		t.Fatalf("Connect: %v", err)
+	recorder := metrics.NewRecorder(time.Now())
+	user := &User{ID: 1, Token: "tok"}
+	if failure := user.Connect(context.Background(), wsURL, recorder, false); failure != nil {
+		test.Fatalf("Connect: %v", failure)
 	}
-	defer u.Close()
+	defer user.Close()
 
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	conv := UserConversation{ID: 3, Kind: "direct", Recipients: []int64{2}}
-	for i := 0; i < 20; i++ {
-		if err := u.Send(canceled, conv, rec); err == nil {
-			t.Fatal("Send com contexto cancelado deveria falhar")
+	conversation := UserConversation{ID: 3, Kind: "direct", Recipients: []int64{2}}
+	for index := 0; index < 20; index++ {
+		if failure := user.Send(canceled, conversation, recorder); failure == nil {
+			test.Fatal("Send com contexto cancelado deveria falhar")
 		}
 	}
-	if err := u.Send(context.Background(), conv, rec); err != nil {
-		t.Fatalf("conexão caiu após envios cancelados: %v", err)
+	if failure := user.Send(context.Background(), conversation, recorder); failure != nil {
+		test.Fatalf("conexão caiu após envios cancelados: %v", failure)
 	}
-	eventually(t, func() bool { return rec.Finalize().Acked == 1 })
-	if s := rec.Finalize(); s.Sent != 1 || s.Disconnects != 0 {
-		t.Fatalf("resumo inesperado: %+v", s)
+	eventually(test, func() bool { return recorder.Finalize().Acked == 1 })
+	if summary := recorder.Finalize(); summary.Sent != 1 || summary.Disconnects != 0 {
+		test.Fatalf("resumo inesperado: %+v", summary)
 	}
 }

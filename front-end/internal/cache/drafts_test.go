@@ -8,45 +8,45 @@ import (
 	"github.com/Carlos-E-Souza/linguagens-programacao/front-end/internal/api"
 )
 
-func TestDraftPersistsAfterReopeningCache(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "ana.db")
-	c, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
+func TestDraftPersistsAfterReopeningCache(test *testing.T) {
+	requestContext := context.Background()
+	path := filepath.Join(test.TempDir(), "ana.db")
+	localCache, failure := Open(path)
+	if failure != nil {
+		test.Fatal(failure)
 	}
-	if err := c.SaveConversations(ctx, []api.Conversation{
+	if failure := localCache.SaveConversations(requestContext, []api.Conversation{
 		{ID: 1, Type: api.ConversationDirect},
 		{ID: 2, Type: api.ConversationDirect},
-	}); err != nil {
-		t.Fatal(err)
+	}); failure != nil {
+		test.Fatal(failure)
 	}
-	if err := c.SaveDraft(ctx, 1, "Olá, Bruno!\nAté amanhã."); err != nil {
-		t.Fatal(err)
+	if failure := localCache.SaveDraft(requestContext, 1, "Olá, Bruno!\nAté amanhã."); failure != nil {
+		test.Fatal(failure)
 	}
-	if err := c.SaveDraft(ctx, 2, "Outro assunto"); err != nil {
-		t.Fatal(err)
+	if failure := localCache.SaveDraft(requestContext, 2, "Outro assunto"); failure != nil {
+		test.Fatal(failure)
 	}
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
+	if failure := localCache.Close(); failure != nil {
+		test.Fatal(failure)
 	}
 
-	c, err = Open(path)
-	if err != nil {
-		t.Fatal(err)
+	localCache, failure = Open(path)
+	if failure != nil {
+		test.Fatal(failure)
 	}
-	defer c.Close()
-	got, err := c.LoadDraft(ctx, 1)
-	if err != nil || got != "Olá, Bruno!\nAté amanhã." {
-		t.Fatalf("rascunho após reabrir = %q, erro = %v", got, err)
+	defer localCache.Close()
+	got, failure := localCache.LoadDraft(requestContext, 1)
+	if failure != nil || got != "Olá, Bruno!\nAté amanhã." {
+		test.Fatalf("rascunho após reabrir = %q, erro = %v", got, failure)
 	}
-	if err := c.SaveDraft(ctx, 1, ""); err != nil {
-		t.Fatal(err)
+	if failure := localCache.SaveDraft(requestContext, 1, ""); failure != nil {
+		test.Fatal(failure)
 	}
-	if got, err := c.LoadDraft(ctx, 1); err != nil || got != "" {
-		t.Fatalf("rascunho apagado = %q, erro = %v", got, err)
+	if got, failure := localCache.LoadDraft(requestContext, 1); failure != nil || got != "" {
+		test.Fatalf("rascunho apagado = %q, erro = %v", got, failure)
 	}
-	if got, err := c.LoadDraft(ctx, 2); err != nil || got != "Outro assunto" {
-		t.Fatalf("rascunho da outra conversa = %q, erro = %v", got, err)
+	if got, failure := localCache.LoadDraft(requestContext, 2); failure != nil || got != "Outro assunto" {
+		test.Fatalf("rascunho da outra conversa = %q, erro = %v", got, failure)
 	}
 }

@@ -17,8 +17,8 @@ import (
 type Client struct {
 	// userID e conn são definidos uma vez na construção e depois só
 	// lidos, então não precisam de sincronização.
-	userID int64
-	conn   *websocket.Conn
+	userID     int64
+	connection *websocket.Conn
 
 	// send é a fila de saída. O hub escreve nela; a goroutine de escrita a
 	// drena. Tem buffer para que uma lentidão momentânea no socket não
@@ -29,17 +29,17 @@ type Client struct {
 	// qualquer parte do sistema pede para a conexão parar.
 	cancel context.CancelFunc
 
-	// ctx é o contexto da própria conexão, cancelado pelo cancel acima. Ele
+	// connectionContext é o contexto da própria conexão, cancelado pelo cancel acima. Ele
 	// é guardado para que o hub verifique se a conexão já se foi antes de
 	// bloquear num envio pelo canal.
-	ctx context.Context
+	connectionContext context.Context
 
-	// sendMu protege a flag closed e o próprio envio. Sem ele, um trySend
+	// sendMutex protege a flag closed e o próprio envio. Sem ele, um trySend
 	// rodando junto com close enviaria num canal fechado, o que causa
 	// panic. Fechar o canal é o que avisa a goroutine de escrita para
 	// drenar e parar, então ele não pode simplesmente ficar aberto.
-	sendMu sync.Mutex
-	closed bool
+	sendMutex sync.Mutex
+	closed    bool
 
 	// closeCode e closeReason são o status com que a conexão deve ser
 	// fechada, escolhido por quem fechou o cliente primeiro. Protegidos
@@ -53,28 +53,28 @@ type Client struct {
 // O contexto devolvido não deriva do contexto da requisição, de
 // propósito: a requisição HTTP termina assim que o handler retorna,
 // enquanto a conexão precisa durar além dela.
-func newClient(userID int64, conn *websocket.Conn, queueSize int) (*Client, context.Context) {
-	ctx, cancel := context.WithCancel(context.Background())
+func newClient(userID int64, connection *websocket.Conn, queueSize int) (*Client, context.Context) {
+	requestContext, cancel := context.WithCancel(context.Background())
 
-	c := &Client{
-		userID: userID,
-		conn:   conn,
-		send:   make(chan []byte, queueSize),
-		cancel: cancel,
-		ctx:    ctx,
+	client := &Client{
+		userID:            userID,
+		connection:        connection,
+		send:              make(chan []byte, queueSize),
+		cancel:            cancel,
+		connectionContext: requestContext,
 	}
 
-	return c, ctx
+	return client, requestContext
 }
 
 // context devolve o contexto da própria conexão.
-func (c *Client) context() context.Context {
-	return c.ctx
+func (client *Client) context() context.Context {
+	return client.connectionContext
 }
 
 // UserID devolve o dono desta conexão.
-func (c *Client) UserID() int64 {
-	return c.userID
+func (client *Client) UserID() int64 {
+	return client.userID
 }
 
 // trySend enfileira um frame sem bloquear.
@@ -82,16 +82,16 @@ func (c *Client) UserID() int64 {
 // Devolve false quando a fila está cheia, o que o hub trata como cliente
 // lento: derrubar a conexão é melhor do que deixar um consumidor travado
 // bloquear a entrega para todos os outros.
-func (c *Client) trySend(frame []byte) bool {
-	c.sendMu.Lock()
-	defer c.sendMu.Unlock()
+func (client *Client) trySend(frame []byte) bool {
+	client.sendMutex.Lock()
+	defer client.sendMutex.Unlock()
 
-	if c.closed {
+	if client.closed {
 		return false
 	}
 
 	select {
-	case c.send <- frame:
+	case client.send <- frame:
 		return true
 	default:
 		return false
@@ -101,69 +101,69 @@ func (c *Client) trySend(frame []byte) bool {
 // close libera os recursos do cliente com status de fechamento normal.
 // Pode ser chamado mais de uma vez, o que importa porque várias goroutines
 // podem concluir ao mesmo tempo que a conexão acabou.
-func (c *Client) close() {
-	c.closeWith(websocket.StatusNormalClosure, "connection closed")
+func (client *Client) close() {
+	client.closeWith(websocket.StatusNormalClosure, "connection closed")
 }
 
 // closeWith libera os recursos do cliente e registra o status WebSocket
 // com que a conexão deve ser fechada. Só a primeira chamada vale: um
 // cliente lento fechado com StatusPolicyViolation mantém esse código
 // mesmo que o caminho normal de unregister chame close depois.
-func (c *Client) closeWith(code websocket.StatusCode, reason string) {
-	c.sendMu.Lock()
-	defer c.sendMu.Unlock()
+func (client *Client) closeWith(code websocket.StatusCode, reason string) {
+	client.sendMutex.Lock()
+	defer client.sendMutex.Unlock()
 
-	if c.closed {
+	if client.closed {
 		return
 	}
-	c.closed = true
-	c.closeCode = code
-	c.closeReason = reason
+	client.closed = true
+	client.closeCode = code
+	client.closeReason = reason
 
 	// Cancelar antes de fechar deixa desistir quem estiver bloqueado no
 	// contexto; o fechamento então deixa a goroutine de escrita drenar e
 	// sair.
-	c.cancel()
-	close(c.send)
+	client.cancel()
+	close(client.send)
 }
 
 // CloseStatus devolve o status e o motivo com que a conexão deve ser
 // fechada. Um cliente que nunca foi fechado pelo hub informa fechamento
 // normal.
-func (c *Client) CloseStatus() (websocket.StatusCode, string) {
-	c.sendMu.Lock()
-	defer c.sendMu.Unlock()
+func (client *Client) CloseStatus() (websocket.StatusCode, string) {
+	client.sendMutex.Lock()
+	defer client.sendMutex.Unlock()
 
-	if !c.closed {
+	if !client.closed {
 		return websocket.StatusNormalClosure, "connection closed"
 	}
-	return c.closeCode, c.closeReason
+	return client.closeCode, client.closeReason
 }
 
 // encodeFrame serializa um envelope nos bytes que o escritor envia.
-func encodeFrame(env any) ([]byte, error) {
-	return json.Marshal(env)
+func encodeFrame(envelope any) ([]byte, error) {
+	return json.Marshal(envelope)
 }
 
 // logClientError registra uma falha da conexão junto com o usuário dela.
-func logClientError(userID int64, msg string, err error) {
-	slog.Debug(msg, "user_id", userID, "error", err)
+func logClientError(userID int64, text string, failure error) {
+	slog.Debug(text, "user_id", userID, "error", failure)
 }
 
 // Read lê um frame da conexão.
 //
 // Só a goroutine de leitura chama isto; coder/websocket permite um leitor
 // por vez.
-func (c *Client) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
-	return c.conn.Read(ctx)
+func (client *Client) Read(requestContext context.Context) (websocket.MessageType, []byte, error) {
+	return client.connection.Read(requestContext)
 }
 
 // Write envia um frame.
 //
 // Só a goroutine de escrita chama isto, o que satisfaz a regra de escritor
 // único do coder/websocket sem mutex.
-func (c *Client) Write(ctx context.Context, frame []byte) error {
-	return c.conn.Write(ctx, websocket.MessageText, frame)
+func (client *Client) Write(requestContext context.Context, frame []byte) error {
+	return client.connection.Write(requestContext, websocket.MessageText, frame)
 }
 
 // Next devolve o próximo frame de saída enfileirado, bloqueando até haver
@@ -173,11 +173,11 @@ func (c *Client) Write(ctx context.Context, frame []byte) error {
 // que a goroutine de escrita sabe que deve parar. Drenar em vez de abortar
 // importa: frames já enfileirados (um erro final, um aviso de
 // desligamento) ainda chegam ao cliente.
-func (c *Client) Next(ctx context.Context) ([]byte, bool) {
+func (client *Client) Next(requestContext context.Context) ([]byte, bool) {
 	select {
-	case frame, ok := <-c.send:
-		return frame, ok
-	case <-ctx.Done():
+	case frame, found := <-client.send:
+		return frame, found
+	case <-requestContext.Done():
 		return nil, false
 	}
 }
@@ -192,6 +192,6 @@ func (c *Client) Next(ctx context.Context) ([]byte, bool) {
 // sozinho não percebe um par que sumiu sem fechar (um notebook que
 // hibernou, uma rede que caiu), então sem isto a conexão e suas duas
 // goroutines ficariam penduradas indefinidamente.
-func (c *Client) Ping(ctx context.Context) error {
-	return c.conn.Ping(ctx)
+func (client *Client) Ping(requestContext context.Context) error {
+	return client.connection.Ping(requestContext)
 }

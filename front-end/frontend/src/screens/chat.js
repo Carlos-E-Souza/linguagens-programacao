@@ -21,7 +21,7 @@ import { createConversationList } from '../components/conversation-list.js';
 import { createGroupDetails } from '../components/group-details.js';
 import { createGroupModal } from '../components/group-modal.js';
 import { createNewConversationModal } from '../components/new-conversation-modal.js';
-import { h, setText } from '../utils/dom.js';
+import { buildElement, setText } from '../utils/dom.js';
 import { icon } from '../utils/icons.js';
 
 /**
@@ -32,10 +32,10 @@ export function createChatScreen() {
   const state = store.get();
   const userId = state.user.id;
 
-  const meAvatar = createAvatar({ id: state.user.id, name: state.user.display_name, size: 'sm' });
-  const meName = h('span', { class: 'sidebar__name' });
-  const meUsername = h('span', { class: 'sidebar__username' });
-  const logoutButton = h(
+  const currentUserAvatar = createAvatar({ id: state.user.id, name: state.user.display_name, size: 'sm' });
+  const currentUserName = buildElement('span', { class: 'sidebar__name' });
+  const currentUserUsername = buildElement('span', { class: 'sidebar__username' });
+  const logoutButton = buildElement(
     'button',
     { class: 'button button--icon', type: 'button', 'aria-label': 'Sair', title: 'Sair', on: { click: handleLogout } },
     icon('logout'),
@@ -44,26 +44,26 @@ export function createChatScreen() {
   const list = createConversationList({
     conversations: state.conversations,
     activeId: state.activeConversationId,
-    me: state.user,
+    currentUser: state.user,
     loaded: state.conversationsLoaded,
-    onSelect: (id) => openConversation(id),
+    onSelect: (conversationId) => openConversation(conversationId),
   });
 
-  const sidebar = h(
+  const sidebar = buildElement(
     'aside',
     { class: 'sidebar' },
-    h(
+    buildElement(
       'header',
       { class: 'sidebar__header' },
-      meAvatar.el,
-      h('div', { class: 'sidebar__identity' }, meName, meUsername),
+      currentUserAvatar.element,
+      buildElement('div', { class: 'sidebar__identity' }, currentUserName, currentUserUsername),
       logoutButton,
     ),
-    h(
+    buildElement(
       'div',
       { class: 'sidebar__heading-row' },
-      h('h2', { class: 'sidebar__heading' }, 'Conversas'),
-      h(
+      buildElement('h2', { class: 'sidebar__heading' }, 'Conversas'),
+      buildElement(
         'button',
         {
           class: 'button button--icon',
@@ -74,7 +74,7 @@ export function createChatScreen() {
         },
         icon('plus'),
       ),
-      h(
+      buildElement(
         'button',
         {
           class: 'button button--icon',
@@ -86,20 +86,20 @@ export function createChatScreen() {
         icon('users'),
       ),
     ),
-    list.el,
+    list.element,
   );
 
   const indicator = createConnectionIndicator({ state: state.connection });
-  const noSelection = h(
+  const noSelection = buildElement(
     'div',
     { class: 'empty-state' },
-    h('span', { class: 'empty-state__icon' }, icon('chat')),
-    h('p', { class: 'empty-state__title' }, 'Selecione uma conversa'),
-    h('p', { class: 'empty-state__text' }, 'Escolha uma conversa na lista para ver as mensagens.'),
+    buildElement('span', { class: 'empty-state__icon' }, icon('chat')),
+    buildElement('p', { class: 'empty-state__title' }, 'Selecione uma conversa'),
+    buildElement('p', { class: 'empty-state__text' }, 'Escolha uma conversa na lista para ver as mensagens.'),
   );
-  const pane = h('div', { class: 'chat-screen__pane' }, noSelection);
-  const main = h('main', { class: 'chat-screen__main' }, indicator.el, pane);
-  const el = h('div', { class: 'chat-screen' }, sidebar, main);
+  const pane = buildElement('div', { class: 'chat-screen__pane' }, noSelection);
+  const main = buildElement('main', { class: 'chat-screen__main' }, indicator.element, pane);
+  const element = buildElement('div', { class: 'chat-screen' }, sidebar, main);
 
   let chatWindow = null;
   // Janela modal aberta: { kind: 'new-conversation' | 'group' | 'details', view, conversationId }.
@@ -133,8 +133,8 @@ export function createChatScreen() {
     } else if (kind === 'group') {
       view = createGroupModal({
         search: searchUsers,
-        onCreate: async (name, ids) => {
-          await createGroup(name, ids);
+        onCreate: async (name, memberIds) => {
+          await createGroup(name, memberIds);
           closeModal();
         },
         onClose,
@@ -142,20 +142,20 @@ export function createChatScreen() {
     } else {
       const conversation = activeConversation(current);
       if (!conversation || conversation.type !== 'group') return;
-      const id = conversation.id;
+      const conversationId = conversation.id;
       view = createGroupDetails({
         conversation,
-        me: current.user,
+        currentUser: current.user,
         search: searchUsers,
-        onAdd: (ids) => addMembers(id, ids),
-        onRemove: (userId) => removeMember(id, userId),
+        onAdd: (memberIds) => addMembers(conversationId, memberIds),
+        onRemove: (userId) => removeMember(conversationId, userId),
         onLeave: async () => {
-          await leaveGroup(id);
+          await leaveGroup(conversationId);
           closeModal();
         },
         onClose,
       });
-      modal = { kind, view, conversationId: id };
+      modal = { kind, view, conversationId };
       view.open();
       return;
     }
@@ -170,20 +170,20 @@ export function createChatScreen() {
     view.destroy();
   }
 
-  function render(current, prev) {
-    setText(meName, current.user.display_name);
-    setText(meUsername, `@${current.user.username}`);
+  function render(current, previous) {
+    setText(currentUserName, current.user.display_name);
+    setText(currentUserUsername, `@${current.user.username}`);
 
-    if (!prev || current.connection !== prev.connection) indicator.update({ state: current.connection });
+    if (!previous || current.connection !== previous.connection) indicator.update({ state: current.connection });
 
     const unread = totalUnread(current);
     document.title = unread > 0 ? `(${unread > 99 ? '99+' : unread}) Chat` : 'Chat';
 
     if (
-      !prev ||
-      current.conversations !== prev.conversations ||
-      current.activeConversationId !== prev.activeConversationId ||
-      current.conversationsLoaded !== prev.conversationsLoaded
+      !previous ||
+      current.conversations !== previous.conversations ||
+      current.activeConversationId !== previous.activeConversationId ||
+      current.conversationsLoaded !== previous.conversationsLoaded
     ) {
       list.update({
         conversations: current.conversations,
@@ -196,9 +196,9 @@ export function createChatScreen() {
 
     // Detalhes do grupo acompanham a conversa; se ela sumiu (o usuário saiu ou foi removido), a janela fecha.
     if (modal?.kind === 'details') {
-      const shown = current.conversations.find((c) => c.id === modal.conversationId);
+      const shown = current.conversations.find((candidate) => candidate.id === modal.conversationId);
       if (!shown) closeModal();
-      else if (!prev || shown !== prev.conversations.find((c) => c.id === modal.conversationId)) {
+      else if (!previous || shown !== previous.conversations.find((candidate) => candidate.id === modal.conversationId)) {
         modal.view.update({ conversation: shown });
       }
     }
@@ -211,42 +211,42 @@ export function createChatScreen() {
       }
       return;
     }
-    const id = conversation.id;
+    const conversationId = conversation.id;
     const windowProps = {
       conversation,
-      me: current.user,
-      page: messagesOf(current, id),
-      onLoadOlder: () => loadOlderMessages(id),
-      onRetry: () => (messagesOf(store.get(), id).loaded ? loadOlderMessages(id) : reopen(id)),
-      onSend: (body) => sendMessage(id, body),
-      onLoadDraft: (conversationId) => loadDraft(userId, conversationId),
-      onSaveDraft: (conversationId, body) => saveDraft(userId, conversationId, body),
+      currentUser: current.user,
+      page: messagesOf(current, conversationId),
+      onLoadOlder: () => loadOlderMessages(conversationId),
+      onRetry: () => (messagesOf(store.get(), conversationId).loaded ? loadOlderMessages(conversationId) : reopen(conversationId)),
+      onSend: (body) => sendMessage(conversationId, body),
+      onLoadDraft: (draftConversationId) => loadDraft(userId, draftConversationId),
+      onSaveDraft: (draftConversationId, body) => saveDraft(userId, draftConversationId, body),
       onRetryMessage: (clientId) => retryMessage(clientId),
       onShowDetails: () => showModal('details'),
     };
     if (!chatWindow) {
       chatWindow = createChatWindow(windowProps);
-      pane.replaceChildren(chatWindow.el);
+      pane.replaceChildren(chatWindow.element);
     } else if (
-      !prev ||
-      conversation !== activeConversation(prev) ||
-      current.messages[id] !== prev.messages[id]
+      !previous ||
+      conversation !== activeConversation(previous) ||
+      current.messages[conversationId] !== previous.messages[conversationId]
     ) {
       chatWindow.update(windowProps);
     }
   }
 
   // Tentar de novo a primeira página: fecha e reabre a conversa.
-  function reopen(id) {
+  function reopen(conversationId) {
     store.set({ activeConversationId: null });
-    openConversation(id);
+    openConversation(conversationId);
   }
 
   const unsubscribe = store.subscribe(render);
   render(state, null);
 
   return {
-    el,
+    element,
     update() {},
     destroy() {
       unsubscribe();

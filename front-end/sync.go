@@ -17,11 +17,11 @@ var syncTimeout = 15 * time.Second
 
 // startSync é chamada antes de iniciar a leitura da nova conexão. Assim o cursor é
 // fotografado antes de qualquer mensagem nova chegar por ela.
-func (a *App) startSync(s *session) {
-	conversations, err := s.cache.ListConversations(s.ctx)
-	if err != nil {
-		log.Printf("listar conversas para sync: %v", err)
-		go s.queue.ResendAll(s.ctx)
+func (app *App) startSync(userSession *session) {
+	conversations, failure := userSession.cache.ListConversations(userSession.sessionContext)
+	if failure != nil {
+		log.Printf("listar conversas para sync: %v", failure)
+		go userSession.queue.ResendAll(userSession.sessionContext)
 		return
 	}
 	type position struct {
@@ -30,91 +30,91 @@ func (a *App) startSync(s *session) {
 	}
 	positions := make([]position, 0, len(conversations))
 	from := make(map[int64]int64, len(conversations))
-	for _, conv := range conversations {
-		sequence, err := s.cache.SyncCursor(s.ctx, conv.ID)
-		if err != nil {
-			log.Printf("ler cursor da conversa %d: %v", conv.ID, err)
-			go s.queue.ResendAll(s.ctx)
+	for _, conversation := range conversations {
+		sequence, failure := userSession.cache.SyncCursor(userSession.sessionContext, conversation.ID)
+		if failure != nil {
+			log.Printf("ler cursor da conversa %d: %v", conversation.ID, failure)
+			go userSession.queue.ResendAll(userSession.sessionContext)
 			return
 		}
-		from[conv.ID] = sequence
-		positions = append(positions, position{ConversationID: conv.ID, LastSequence: sequence})
+		from[conversation.ID] = sequence
+		positions = append(positions, position{ConversationID: conversation.ID, LastSequence: sequence})
 	}
 
-	s.syncMu.Lock()
-	s.syncGeneration++
-	generation := s.syncGeneration
-	s.syncActive = true
-	s.syncFrom = from
-	s.syncMessages = nil
-	s.syncMu.Unlock()
+	userSession.syncMutex.Lock()
+	userSession.syncGeneration++
+	generation := userSession.syncGeneration
+	userSession.syncActive = true
+	userSession.syncFrom = from
+	userSession.syncMessages = nil
+	userSession.syncMutex.Unlock()
 	// O servidor pode não mandar sync.end (fila cheia, falha ao ler o banco). Sem prazo, as mensagens ao vivo
 	// ficariam presas no buffer até a próxima reconexão. completeSync confere tudo pelo REST, então encerrar antes
 	// do fim do backfill não perde mensagens: o que chegar depois é tratado como mensagem ao vivo.
-	time.AfterFunc(syncTimeout, func() { a.finishSyncGeneration(s, generation) })
+	time.AfterFunc(syncTimeout, func() { app.finishSyncGeneration(userSession, generation) })
 
-	env, err := wsclient.NewEnvelope("sync", map[string]any{"conversations": positions})
-	if err == nil {
-		err = s.ws.Send(env)
+	envelope, failure := wsclient.NewEnvelope("sync", map[string]any{"conversations": positions})
+	if failure == nil {
+		failure = userSession.wsClient.Send(envelope)
 	}
-	if err != nil {
-		log.Printf("pedir sync: %v", err)
-		s.syncMu.Lock()
-		s.syncActive = false
-		s.syncMu.Unlock()
-		go s.queue.ResendAll(s.ctx)
+	if failure != nil {
+		log.Printf("pedir sync: %v", failure)
+		userSession.syncMutex.Lock()
+		userSession.syncActive = false
+		userSession.syncMutex.Unlock()
+		go userSession.queue.ResendAll(userSession.sessionContext)
 	}
 }
 
 // collectSyncMessage guarda os quadros do backfill até sync.end. Devolve false fora da
 // sincronização: a mensagem é ao vivo e segue para handleMessageNew.
-func (a *App) collectSyncMessage(s *session, msg api.Message) bool {
-	s.syncMu.Lock()
-	defer s.syncMu.Unlock()
-	if s.syncActive {
-		s.syncMessages = append(s.syncMessages, msg)
+func (app *App) collectSyncMessage(userSession *session, message api.Message) bool {
+	userSession.syncMutex.Lock()
+	defer userSession.syncMutex.Unlock()
+	if userSession.syncActive {
+		userSession.syncMessages = append(userSession.syncMessages, message)
 	}
-	return s.syncActive
+	return userSession.syncActive
 }
 
 // finishSync trata o sync.end da sincronização em andamento.
-func (a *App) finishSync(s *session) {
-	s.syncMu.Lock()
-	generation := s.syncGeneration
-	s.syncMu.Unlock()
-	a.finishSyncGeneration(s, generation)
+func (app *App) finishSync(userSession *session) {
+	userSession.syncMutex.Lock()
+	generation := userSession.syncGeneration
+	userSession.syncMutex.Unlock()
+	app.finishSyncGeneration(userSession, generation)
 }
 
 // finishSyncGeneration encerra a sincronização indicada, se ela ainda estiver ativa: pelo sync.end ou pelo prazo.
-func (a *App) finishSyncGeneration(s *session, generation uint64) {
-	s.syncMu.Lock()
-	if !s.syncActive || s.syncGeneration != generation || s.ctx.Err() != nil {
-		s.syncMu.Unlock()
+func (app *App) finishSyncGeneration(userSession *session, generation uint64) {
+	userSession.syncMutex.Lock()
+	if !userSession.syncActive || userSession.syncGeneration != generation || userSession.sessionContext.Err() != nil {
+		userSession.syncMutex.Unlock()
 		return
 	}
-	from := s.syncFrom
-	received := s.syncMessages
-	s.syncActive = false
-	s.syncMessages = nil
-	s.syncMu.Unlock()
-	go a.completeSync(s, generation, from, received)
+	from := userSession.syncFrom
+	received := userSession.syncMessages
+	userSession.syncActive = false
+	userSession.syncMessages = nil
+	userSession.syncMutex.Unlock()
+	go app.completeSync(userSession, generation, from, received)
 }
 
-func (a *App) syncIsCurrent(s *session, generation uint64) bool {
-	s.syncMu.Lock()
-	current := s.syncGeneration == generation
-	s.syncMu.Unlock()
-	return current && a.isCurrent(s) && s.ctx.Err() == nil
+func (app *App) syncIsCurrent(userSession *session, generation uint64) bool {
+	userSession.syncMutex.Lock()
+	current := userSession.syncGeneration == generation
+	userSession.syncMutex.Unlock()
+	return current && app.isCurrent(userSession) && userSession.sessionContext.Err() == nil
 }
 
 // completeSync confere via REST o intervalo que o WebSocket recuperou. O servidor
 // limita o backfill a 500 mensagens por conversa, então REST completa o restante.
-func (a *App) completeSync(s *session, generation uint64, from map[int64]int64, received []api.Message) {
-	fresh, removed, err := a.fetchConversations(s)
-	if !a.syncIsCurrent(s, generation) {
+func (app *App) completeSync(userSession *session, generation uint64, from map[int64]int64, received []api.Message) {
+	fresh, removed, failure := app.fetchConversations(userSession)
+	if !app.syncIsCurrent(userSession, generation) {
 		return
 	}
-	if errors.Is(err, errStaleConversations) {
+	if errors.Is(failure, errStaleConversations) {
 		// O cache mudou durante três buscas. Tentar novamente mais tarde
 		// mantém o contador de não lidas e o cursor até a lista REST estar
 		// estável, sem bloquear a leitura de novos eventos WebSocket.
@@ -122,82 +122,82 @@ func (a *App) completeSync(s *session, generation uint64, from map[int64]int64, 
 			timer := time.NewTimer(200 * time.Millisecond)
 			defer timer.Stop()
 			select {
-			case <-s.ctx.Done():
+			case <-userSession.sessionContext.Done():
 				return
 			case <-timer.C:
-				if a.syncIsCurrent(s, generation) {
-					a.completeSync(s, generation, from, received)
+				if app.syncIsCurrent(userSession, generation) {
+					app.completeSync(userSession, generation, from, received)
 				}
 			}
 		}()
 		return
 	}
 	defer func() {
-		if a.syncIsCurrent(s, generation) {
-			s.queue.ResendAll(s.ctx)
+		if app.syncIsCurrent(userSession, generation) {
+			userSession.queue.ResendAll(userSession.sessionContext)
 		}
 	}()
-	canAdvance := err == nil
-	if err != nil {
-		log.Printf("atualizar conversas após sync: %v", err)
-		fresh, err = s.cache.ListConversations(s.ctx)
-		if err != nil {
+	canAdvance := failure == nil
+	if failure != nil {
+		log.Printf("atualizar conversas após sync: %v", failure)
+		fresh, failure = userSession.cache.ListConversations(userSession.sessionContext)
+		if failure != nil {
 			return
 		}
-	} else if a.syncIsCurrent(s, generation) {
-		for _, id := range removed {
-			a.emit(events.ConversationRemoved, events.ConversationRemovedPayload{ConversationID: id})
+	} else if app.syncIsCurrent(userSession, generation) {
+		for _, conversationID := range removed {
+			app.emit(events.ConversationRemoved, events.ConversationRemovedPayload{ConversationID: conversationID})
 		}
 	}
 
 	buffered := make(map[int64][]api.Message)
-	for _, msg := range received {
-		buffered[msg.ConversationID] = append(buffered[msg.ConversationID], msg)
+	for _, message := range received {
+		buffered[message.ConversationID] = append(buffered[message.ConversationID], message)
 	}
-	for _, conv := range fresh {
-		if !a.syncIsCurrent(s, generation) {
+	for _, conversation := range fresh {
+		if !app.syncIsCurrent(userSession, generation) {
 			return
 		}
-		cursor := from[conv.ID] // conversa criada enquanto estava offline começa em zero
-		messages := buffered[conv.ID]
+		cursor := from[conversation.ID] // conversa criada enquanto estava offline começa em zero
+		messages := buffered[conversation.ID]
 		complete := false
 		if canAdvance {
-			history, err := a.fetchMessagesSince(s, conv.ID, cursor, conv.LastSequence)
-			if err != nil {
-				log.Printf("recuperar conversa %d: %v", conv.ID, err)
+			history, failure := app.fetchMessagesSince(userSession, conversation.ID, cursor, conversation.LastSequence)
+			if failure != nil {
+				log.Printf("recuperar conversa %d: %v", conversation.ID, failure)
 			} else {
 				messages = append(messages, history...)
 				complete = true
 			}
 		}
-		if !a.syncIsCurrent(s, generation) {
+		if !app.syncIsCurrent(userSession, generation) {
 			return
 		}
 		messages = uniqueNewMessages(messages, cursor)
 		if len(messages) > 0 {
-			if err := s.cache.SaveMessages(s.ctx, messages); err != nil {
-				log.Printf("salvar mensagens sincronizadas da conversa %d: %v", conv.ID, err)
+			if failure := userSession.cache.SaveMessages(userSession.sessionContext, messages); failure != nil {
+				log.Printf("salvar mensagens sincronizadas da conversa %d: %v", conversation.ID, failure)
 				continue
 			}
-			if a.syncIsCurrent(s, generation) {
-				a.emit(events.MessagesSynced, events.MessagesSyncedPayload{ConversationID: conv.ID, Messages: messages})
+			if app.syncIsCurrent(userSession, generation) {
+				app.emit(events.MessagesSynced, events.MessagesSyncedPayload{ConversationID: conversation.ID, Messages: messages})
 			}
 			// Confirma ao servidor o recebimento do que chegou enquanto estava offline.
-			for i := len(messages) - 1; i >= 0; i-- {
-				if messages[i].SenderID != s.user.ID {
-					a.sendDelivered(s, conv.ID, messages[i].Sequence)
+			for index := len(messages) - 1; index >= 0; index-- {
+				if messages[index].SenderID != userSession.user.ID {
+					app.sendDelivered(userSession, conversation.ID, messages[index].Sequence)
 					break
 				}
 			}
 		}
 		if complete {
-			if err := s.cache.SaveSyncCursor(s.ctx, conv.ID, conv.LastSequence); err != nil {
-				log.Printf("avançar cursor da conversa %d: %v", conv.ID, err)
+			if failure := userSession.cache.SaveSyncCursor(userSession.sessionContext, conversation.ID, conversation.LastSequence); failure != nil {
+				log.Printf("avançar cursor da conversa %d: %v", conversation.ID, failure)
 			}
 		}
-		if a.syncIsCurrent(s, generation) {
-			if saved, ok, err := s.cache.GetConversation(s.ctx, conv.ID); err == nil && ok {
-				a.emit(events.ConversationUpdated, saved)
+		if app.syncIsCurrent(userSession, generation) {
+			if saved, found, failure := userSession.cache.GetConversation(userSession.sessionContext, conversation.ID); failure == nil && found {
+				app.emit(events.ConversationUpdated, saved)
 			}
 		}
 	}
@@ -205,16 +205,16 @@ func (a *App) completeSync(s *session, generation uint64, from map[int64]int64, 
 
 // fetchMessagesSince pagina para trás até alcançar o cursor antigo. Conferir
 // toda a faixa também cobre buracos se algum quadro WebSocket foi perdido.
-func (a *App) fetchMessagesSince(s *session, conversationID, from, to int64) ([]api.Message, error) {
-	if to <= from {
+func (app *App) fetchMessagesSince(userSession *session, conversationID, fromSequence, toSequence int64) ([]api.Message, error) {
+	if toSequence <= fromSequence {
 		return nil, nil
 	}
 	before := int64(0)
 	bySequence := make(map[int64]api.Message)
 	for {
-		page, err := a.api.ListMessages(s.ctx, conversationID, before, pageSize)
-		if err != nil {
-			return nil, err
+		page, failure := app.apiClient.ListMessages(userSession.sessionContext, conversationID, before, pageSize)
+		if failure != nil {
+			return nil, failure
 		}
 		if len(page) == 0 {
 			break
@@ -223,30 +223,30 @@ func (a *App) fetchMessagesSince(s *session, conversationID, from, to int64) ([]
 		if oldest <= 0 || (before > 0 && oldest >= before) {
 			return nil, errors.New("paginação do histórico não avançou")
 		}
-		for _, msg := range page {
-			if msg.Sequence > from && msg.Sequence <= to {
-				msg.Status = api.StatusSent
-				bySequence[msg.Sequence] = msg
+		for _, message := range page {
+			if message.Sequence > fromSequence && message.Sequence <= toSequence {
+				message.Status = api.StatusSent
+				bySequence[message.Sequence] = message
 			}
 		}
-		if oldest <= from+1 || len(page) < pageSize {
+		if oldest <= fromSequence+1 || len(page) < pageSize {
 			break
 		}
 		before = oldest
 	}
 	messages := make([]api.Message, 0, len(bySequence))
-	for _, msg := range bySequence {
-		messages = append(messages, msg)
+	for _, message := range bySequence {
+		messages = append(messages, message)
 	}
-	sort.Slice(messages, func(i, j int) bool { return messages[i].Sequence < messages[j].Sequence })
-	expected := from + 1
-	for _, msg := range messages {
-		if msg.Sequence != expected {
+	sort.Slice(messages, func(left, right int) bool { return messages[left].Sequence < messages[right].Sequence })
+	expected := fromSequence + 1
+	for _, message := range messages {
+		if message.Sequence != expected {
 			return nil, fmt.Errorf("faltou sequência %d", expected)
 		}
 		expected++
 	}
-	if expected-1 != to {
+	if expected-1 != toSequence {
 		return nil, fmt.Errorf("faltou sequência %d", expected)
 	}
 	return messages, nil
@@ -254,16 +254,16 @@ func (a *App) fetchMessagesSince(s *session, conversationID, from, to int64) ([]
 
 func uniqueNewMessages(messages []api.Message, after int64) []api.Message {
 	bySequence := make(map[int64]api.Message)
-	for _, msg := range messages {
-		if msg.Sequence > after {
-			msg.Status = api.StatusSent
-			bySequence[msg.Sequence] = msg
+	for _, message := range messages {
+		if message.Sequence > after {
+			message.Status = api.StatusSent
+			bySequence[message.Sequence] = message
 		}
 	}
 	result := make([]api.Message, 0, len(bySequence))
-	for _, msg := range bySequence {
-		result = append(result, msg)
+	for _, message := range bySequence {
+		result = append(result, message)
 	}
-	sort.Slice(result, func(i, j int) bool { return result[i].Sequence < result[j].Sequence })
+	sort.Slice(result, func(left, right int) bool { return result[left].Sequence < result[right].Sequence })
 	return result
 }

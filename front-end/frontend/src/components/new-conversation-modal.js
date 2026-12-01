@@ -1,4 +1,4 @@
-import { h, setText } from '../utils/dom.js';
+import { buildElement, setText } from '../utils/dom.js';
 import { createModal } from './modal.js';
 import { createUserSearch } from './user-search.js';
 
@@ -7,7 +7,7 @@ import { createUserSearch } from './user-search.js';
  * props: { search(term), onStart(userId) → Promise (rejeita com Error exibível), onClose() }
  */
 export function createNewConversationModal(props) {
-  const error = h('p', { class: 'modal__error', role: 'alert', hidden: true });
+  const error = buildElement('p', { class: 'modal__error', role: 'alert', hidden: true });
   let busy = false;
 
   const finder = createUserSearch({
@@ -18,7 +18,7 @@ export function createNewConversationModal(props) {
 
   const modal = createModal({
     title: 'Nova conversa',
-    body: [finder.el, error],
+    body: [finder.element, error],
     onClose: () => props.onClose(),
   });
 
@@ -30,17 +30,17 @@ export function createNewConversationModal(props) {
     error.hidden = true;
     try {
       await props.onStart(user.id);
-    } catch (err) {
+    } catch (caughtError) {
       busy = false;
       finder.update({ disabled: false });
-      setText(error, err?.message || 'Não foi possível abrir a conversa.');
+      setText(error, caughtError?.message || 'Não foi possível abrir a conversa.');
       error.hidden = false;
       finder.focus();
     }
   }
 
   return {
-    el: modal.el,
+    element: modal.element,
     update() {},
     open() {
       modal.open();

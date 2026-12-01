@@ -9,7 +9,7 @@ test('salvamentos da mesma conversa terminam na ordem em que foram digitados', a
   const saved = [];
   const drafts = createDraftStore(
     async () => '',
-    async (_id, body) => {
+    async (_conversationId, body) => {
       if (body === 'antigo') {
         firstStarted();
         await new Promise((resolve) => { releaseFirst = resolve; });

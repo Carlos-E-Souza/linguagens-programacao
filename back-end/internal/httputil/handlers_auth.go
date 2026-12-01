@@ -43,105 +43,105 @@ type loginResponse struct {
 
 // handleHealth responde GET /api/health. Não tem dependências, então não
 // pode falhar por um motivo que não seja o processo estar fora do ar.
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+func (server *Server) handleHealth(writer http.ResponseWriter, request *http.Request) {
+	WriteJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // handleRegister cria uma conta.
-func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
-	var req registerRequest
-	if err := ReadJSON(w, r, &req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_body", err.Error())
+func (server *Server) handleRegister(writer http.ResponseWriter, request *http.Request) {
+	var requestBody registerRequest
+	if failure := ReadJSON(writer, request, &requestBody); failure != nil {
+		WriteError(writer, http.StatusBadRequest, "invalid_body", failure.Error())
 		return
 	}
 
-	req.Username = strings.ToLower(strings.TrimSpace(req.Username))
-	req.DisplayName = strings.TrimSpace(req.DisplayName)
+	requestBody.Username = strings.ToLower(strings.TrimSpace(requestBody.Username))
+	requestBody.DisplayName = strings.TrimSpace(requestBody.DisplayName)
 
-	if !usernamePattern.MatchString(req.Username) {
-		WriteError(w, http.StatusBadRequest, "invalid_username",
+	if !usernamePattern.MatchString(requestBody.Username) {
+		WriteError(writer, http.StatusBadRequest, "invalid_username",
 			"username must be 3-32 characters of lowercase letters, digits or underscore")
 		return
 	}
-	if req.DisplayName == "" || len(req.DisplayName) > maxDisplayNameLength {
-		WriteError(w, http.StatusBadRequest, "invalid_display_name",
+	if requestBody.DisplayName == "" || len(requestBody.DisplayName) > maxDisplayNameLength {
+		WriteError(writer, http.StatusBadRequest, "invalid_display_name",
 			"display_name is required and must be at most 64 characters")
 		return
 	}
 
-	hash, err := s.hasher.HashPassword(req.Password)
-	if err != nil {
-		if errors.Is(err, auth.ErrWeakPassword) {
-			WriteError(w, http.StatusBadRequest, "weak_password", err.Error())
+	hash, failure := server.hasher.HashPassword(requestBody.Password)
+	if failure != nil {
+		if errors.Is(failure, auth.ErrWeakPassword) {
+			WriteError(writer, http.StatusBadRequest, "weak_password", failure.Error())
 			return
 		}
-		WriteError(w, http.StatusBadRequest, "invalid_password", err.Error())
+		WriteError(writer, http.StatusBadRequest, "invalid_password", failure.Error())
 		return
 	}
 
-	user, err := s.store.CreateUser(r.Context(), req.Username, req.DisplayName, hash)
-	if err != nil {
-		if errors.Is(err, db.ErrConflict) {
-			WriteError(w, http.StatusConflict, "username_taken", "that username is already taken")
+	user, failure := server.store.CreateUser(request.Context(), requestBody.Username, requestBody.DisplayName, hash)
+	if failure != nil {
+		if errors.Is(failure, db.ErrConflict) {
+			WriteError(writer, http.StatusConflict, "username_taken", "that username is already taken")
 			return
 		}
-		logRequestError(r, "create_user", err)
-		WriteError(w, http.StatusInternalServerError, "internal_error", "could not create the account")
+		logRequestError(request, "create_user", failure)
+		WriteError(writer, http.StatusInternalServerError, "internal_error", "could not create the account")
 		return
 	}
 
-	WriteJSON(w, http.StatusCreated, user)
+	WriteJSON(writer, http.StatusCreated, user)
 }
 
 // handleLogin confere as credenciais e devolve um token.
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	var req loginRequest
-	if err := ReadJSON(w, r, &req); err != nil {
-		WriteError(w, http.StatusBadRequest, "invalid_body", err.Error())
+func (server *Server) handleLogin(writer http.ResponseWriter, request *http.Request) {
+	var requestBody loginRequest
+	if failure := ReadJSON(writer, request, &requestBody); failure != nil {
+		WriteError(writer, http.StatusBadRequest, "invalid_body", failure.Error())
 		return
 	}
 
-	req.Username = strings.ToLower(strings.TrimSpace(req.Username))
+	requestBody.Username = strings.ToLower(strings.TrimSpace(requestBody.Username))
 
 	// Os dois modos de falha respondem igual: revelar que um username não
 	// existe permitiria a um atacante enumerar contas.
 	unauthorized := func() {
-		WriteError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
+		WriteError(writer, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 	}
 
-	user, err := s.store.GetUserByUsername(r.Context(), req.Username)
-	if err != nil {
-		if errors.Is(err, db.ErrNotFound) {
+	user, failure := server.store.GetUserByUsername(request.Context(), requestBody.Username)
+	if failure != nil {
+		if errors.Is(failure, db.ErrNotFound) {
 			// Calcular o hash mesmo assim mantém o tempo de resposta
 			// parecido exista ou não a conta, então o tempo também não a
 			// revela.
-			_ = s.hasher.CheckPassword("$2a$10$invalidinvalidinvalidinvalidinvalidinvalidinvalidinvalidinv", req.Password)
+			_ = server.hasher.CheckPassword("$2a$10$invalidinvalidinvalidinvalidinvalidinvalidinvalidinvalidinv", requestBody.Password)
 			unauthorized()
 			return
 		}
-		logRequestError(r, "get_user_by_username", err)
-		WriteError(w, http.StatusInternalServerError, "internal_error", "could not complete the login")
+		logRequestError(request, "get_user_by_username", failure)
+		WriteError(writer, http.StatusInternalServerError, "internal_error", "could not complete the login")
 		return
 	}
 
-	if err := s.hasher.CheckPassword(user.PasswordHash, req.Password); err != nil {
+	if failure := server.hasher.CheckPassword(user.PasswordHash, requestBody.Password); failure != nil {
 		unauthorized()
 		return
 	}
 
-	if s.issuer == nil {
-		WriteError(w, http.StatusServiceUnavailable, "not_configured", "token issuing is not configured")
+	if server.issuer == nil {
+		WriteError(writer, http.StatusServiceUnavailable, "not_configured", "token issuing is not configured")
 		return
 	}
 
-	token, err := s.issuer.GenerateToken(user.ID)
-	if err != nil {
-		logRequestError(r, "generate_token", err)
-		WriteError(w, http.StatusInternalServerError, "internal_error", "could not issue a token")
+	token, failure := server.issuer.GenerateToken(user.ID)
+	if failure != nil {
+		logRequestError(request, "generate_token", failure)
+		WriteError(writer, http.StatusInternalServerError, "internal_error", "could not issue a token")
 		return
 	}
 
 	slog.Info("user logged in", "user_id", user.ID, "username", user.Username)
 
-	WriteJSON(w, http.StatusOK, loginResponse{Token: token, User: user})
+	WriteJSON(writer, http.StatusOK, loginResponse{Token: token, User: user})
 }

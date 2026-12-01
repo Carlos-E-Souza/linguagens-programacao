@@ -49,19 +49,19 @@ type Result struct {
 }
 
 // Write grava report.json e report.md em dir (que já deve existir).
-func Write(dir string, res Result) error {
-	data, err := json.MarshalIndent(res, "", "  ")
-	if err != nil {
-		return err
+func Write(directory string, result Result) error {
+	data, failure := json.MarshalIndent(result, "", "  ")
+	if failure != nil {
+		return failure
 	}
-	if err := os.WriteFile(filepath.Join(dir, "report.json"), data, 0o644); err != nil {
-		return err
+	if failure := os.WriteFile(filepath.Join(directory, "report.json"), data, 0o644); failure != nil {
+		return failure
 	}
-	return os.WriteFile(filepath.Join(dir, "report.md"), []byte(Markdown(res)), 0o644)
+	return os.WriteFile(filepath.Join(directory, "report.md"), []byte(Markdown(result)), 0o644)
 }
 
-func ms(d time.Duration) string {
-	return fmt.Sprintf("%.1f", float64(d)/float64(time.Millisecond))
+func formatMilliseconds(duration time.Duration) string {
+	return fmt.Sprintf("%.1f", float64(duration)/float64(time.Millisecond))
 }
 
 func percent(part, total int) string {
@@ -71,53 +71,53 @@ func percent(part, total int) string {
 	return fmt.Sprintf("%.1f%%", 100*float64(part)/float64(total))
 }
 
-func mib(b uint64) string {
-	return fmt.Sprintf("%.1f MiB", float64(b)/(1<<20))
+func formatMebibytes(bytes uint64) string {
+	return fmt.Sprintf("%.1f MiB", float64(bytes)/(1<<20))
 }
 
 // Markdown monta o relatório legível.
-func Markdown(res Result) string {
-	var b strings.Builder
-	c, s := res.Config, res.Summary
-	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+func Markdown(result Result) string {
+	var builder strings.Builder
+	config, summary := result.Config, result.Summary
+	line := func(format string, args ...any) { fmt.Fprintf(&builder, format+"\n", args...) }
 
-	line("# Relatório de teste de carga — %s", res.RunID)
+	line("# Relatório de teste de carga — %s", result.RunID)
 	line("")
-	if res.Interrupted {
+	if result.Interrupted {
 		line("> **Execução interrompida:** a carga foi cancelada antes do fim e a drenagem foi pulada; mensagens recentes aparecem como sem ACK ou perdidas.")
 		line("")
 	}
-	line("- Início: %s", res.StartedAt.Format("2006-01-02 15:04:05 MST"))
-	line("- Servidor: %s", c.ServerURL)
-	line("- Usuários: %d (prefixo `%s`) · conversas diretas: %d · grupos: %d %v", c.Users, c.Prefix, c.DirectConversations, c.Groups, c.GroupSizes)
+	line("- Início: %s", result.StartedAt.Format("2006-01-02 15:04:05 MST"))
+	line("- Servidor: %s", config.ServerURL)
+	line("- Usuários: %d (prefixo `%s`) · conversas diretas: %d · grupos: %d %v", config.Users, config.Prefix, config.DirectConversations, config.Groups, config.GroupSizes)
 	reuse := "reaproveitados"
-	if c.UsersCreated > 0 || c.GroupsCreated > 0 {
-		reuse = fmt.Sprintf("%d usuários e %d grupos criados nesta execução", c.UsersCreated, c.GroupsCreated)
+	if config.UsersCreated > 0 || config.GroupsCreated > 0 {
+		reuse = fmt.Sprintf("%d usuários e %d grupos criados nesta execução", config.UsersCreated, config.GroupsCreated)
 	}
 	line("- Usuários e grupos: %s", reuse)
 	line("- Taxa: %.2f msg/s por usuário · duração %s · rampa %s · drenagem %s · recibos %v · semente %d",
-		c.Rate, c.Duration, c.Ramp, c.Drain, c.Receipts, c.Seed)
+		config.Rate, config.Duration, config.Ramp, config.Drain, config.Receipts, config.Seed)
 	line("")
 
 	line("## Resumo")
 	line("")
 	throughput := "—"
-	if c.Duration > 0 {
-		throughput = fmt.Sprintf("%.1f msg/s", float64(s.Sent)/c.Duration.Seconds())
+	if config.Duration > 0 {
+		throughput = fmt.Sprintf("%.1f msg/s", float64(summary.Sent)/config.Duration.Seconds())
 	}
 	line("| Métrica | Valor |")
 	line("|---|---|")
-	line("| Mensagens enviadas | %d |", s.Sent)
-	line("| Confirmadas (ACK) | %d (%s) |", s.Acked, percent(s.Acked, s.Sent))
-	line("| Sem ACK | %d |", s.MissingAcks)
+	line("| Mensagens enviadas | %d |", summary.Sent)
+	line("| Confirmadas (ACK) | %d (%s) |", summary.Acked, percent(summary.Acked, summary.Sent))
+	line("| Sem ACK | %d |", summary.MissingAcks)
 	line("| Vazão média de envio | %s |", throughput)
-	line("| Entregas esperadas | %d |", s.ExpectedDeliveries)
-	line("| Entregas realizadas | %d |", s.Delivered)
-	line("| Taxa de entrega | %s |", percent(s.Delivered, s.ExpectedDeliveries))
-	line("| Entregas perdidas | %d |", s.MissingDeliveries)
-	line("| Duplicatas | %d |", s.Duplicates)
-	line("| Violações de ordem | %d |", s.OrderViolations)
-	line("| Desconexões | %d |", s.Disconnects)
+	line("| Entregas esperadas | %d |", summary.ExpectedDeliveries)
+	line("| Entregas realizadas | %d |", summary.Delivered)
+	line("| Taxa de entrega | %s |", percent(summary.Delivered, summary.ExpectedDeliveries))
+	line("| Entregas perdidas | %d |", summary.MissingDeliveries)
+	line("| Duplicatas | %d |", summary.Duplicates)
+	line("| Violações de ordem | %d |", summary.OrderViolations)
+	line("| Desconexões | %d |", summary.Disconnects)
 	line("")
 
 	line("## Latência")
@@ -127,40 +127,40 @@ func Markdown(res Result) string {
 	line("| Medida | n | p50 | p90 | p95 | p99 | máx |")
 	line("|---|---|---|---|---|---|---|")
 	for _, row := range []struct {
-		name string
-		l    metrics.Latency
-	}{{"ACK", s.Ack}, {"Entrega (direta)", s.DeliveryDirect}, {"Entrega (grupo)", s.DeliveryGroup}} {
-		line("| %s | %d | %s | %s | %s | %s | %s |", row.name, row.l.Count, ms(row.l.P50), ms(row.l.P90), ms(row.l.P95), ms(row.l.P99), ms(row.l.Max))
+		name    string
+		latency metrics.Latency
+	}{{"ACK", summary.Ack}, {"Entrega (direta)", summary.DeliveryDirect}, {"Entrega (grupo)", summary.DeliveryGroup}} {
+		line("| %s | %d | %s | %s | %s | %s | %s |", row.name, row.latency.Count, formatMilliseconds(row.latency.P50), formatMilliseconds(row.latency.P90), formatMilliseconds(row.latency.P95), formatMilliseconds(row.latency.P99), formatMilliseconds(row.latency.Max))
 	}
 	line("")
 
 	line("## Erros e status")
 	line("")
-	writeCounts(&b, "Erros", s.Errors)
-	writeCounts(&b, "`message.status` recebidos", s.Statuses)
+	writeCounts(&builder, "Erros", summary.Errors)
+	writeCounts(&builder, "`message.status` recebidos", summary.Statuses)
 
 	line("## Servidor (pprof)")
 	line("")
-	if !res.PprofAvailable {
+	if !result.PprofAvailable {
 		line("pprof indisponível: suba o servidor com `DEV_MODE=true` e `PPROF_ADDRESS` (ver `make load-server`).")
 	} else {
-		if len(res.Server) > 0 {
-			minG, maxG := res.Server[0].Goroutines, res.Server[0].Goroutines
+		if len(result.Server) > 0 {
+			minGoroutines, maxGoroutines := result.Server[0].Goroutines, result.Server[0].Goroutines
 			var maxAlloc, maxInuse uint64
-			for _, sm := range res.Server {
-				minG, maxG = min(minG, sm.Goroutines), max(maxG, sm.Goroutines)
-				maxAlloc, maxInuse = max(maxAlloc, sm.HeapAllocBytes), max(maxInuse, sm.HeapInuseBytes)
+			for _, sample := range result.Server {
+				minGoroutines, maxGoroutines = min(minGoroutines, sample.Goroutines), max(maxGoroutines, sample.Goroutines)
+				maxAlloc, maxInuse = max(maxAlloc, sample.HeapAllocBytes), max(maxInuse, sample.HeapInuseBytes)
 			}
 			line("| Métrica | Valor |")
 			line("|---|---|")
-			line("| Amostras | %d |", len(res.Server))
-			line("| Goroutines (mín / máx) | %d / %d |", minG, maxG)
-			line("| Heap alocado máx | %s |", mib(maxAlloc))
-			line("| Heap em uso máx | %s |", mib(maxInuse))
+			line("| Amostras | %d |", len(result.Server))
+			line("| Goroutines (mín / máx) | %d / %d |", minGoroutines, maxGoroutines)
+			line("| Heap alocado máx | %s |", formatMebibytes(maxAlloc))
+			line("| Heap em uso máx | %s |", formatMebibytes(maxInuse))
 			line("")
 		}
-		for _, f := range res.ProfileFiles {
-			line("- `%s` — `go tool pprof -top %s`", f, f)
+		for _, fileName := range result.ProfileFiles {
+			line("- `%s` — `go tool pprof -top %s`", fileName, fileName)
 		}
 	}
 	line("")
@@ -170,35 +170,35 @@ func Markdown(res Result) string {
 	line("| Janela | Enviadas | Confirmadas | Entregues |")
 	line("|---|---|---|---|")
 	var windows []metrics.Bucket
-	for _, bk := range s.Timeline {
-		w := bk.Second / timelineWindow
-		for len(windows) <= w {
+	for _, bucket := range summary.Timeline {
+		window := bucket.Second / timelineWindow
+		for len(windows) <= window {
 			windows = append(windows, metrics.Bucket{Second: len(windows) * timelineWindow})
 		}
-		windows[w].Sent += bk.Sent
-		windows[w].Acked += bk.Acked
-		windows[w].Delivered += bk.Delivered
+		windows[window].Sent += bucket.Sent
+		windows[window].Acked += bucket.Acked
+		windows[window].Delivered += bucket.Delivered
 	}
-	for _, w := range windows {
-		line("| %d–%d s | %d | %d | %d |", w.Second, w.Second+timelineWindow, w.Sent, w.Acked, w.Delivered)
+	for _, window := range windows {
+		line("| %d–%d s | %d | %d | %d |", window.Second, window.Second+timelineWindow, window.Sent, window.Acked, window.Delivered)
 	}
-	return b.String()
+	return builder.String()
 }
 
-func writeCounts(b *strings.Builder, title string, counts map[string]int) {
-	fmt.Fprintf(b, "**%s:** ", title)
+func writeCounts(builder *strings.Builder, title string, counts map[string]int) {
+	fmt.Fprintf(builder, "**%s:** ", title)
 	if len(counts) == 0 {
-		b.WriteString("nenhum\n\n")
+		builder.WriteString("nenhum\n\n")
 		return
 	}
 	keys := make([]string, 0, len(counts))
-	for k := range counts {
-		keys = append(keys, k)
+	for key := range counts {
+		keys = append(keys, key)
 	}
 	slices.Sort(keys)
 	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, fmt.Sprintf("`%s` %d", k, counts[k]))
+	for _, key := range keys {
+		parts = append(parts, fmt.Sprintf("`%s` %d", key, counts[key]))
 	}
-	b.WriteString(strings.Join(parts, " · ") + "\n\n")
+	builder.WriteString(strings.Join(parts, " · ") + "\n\n")
 }

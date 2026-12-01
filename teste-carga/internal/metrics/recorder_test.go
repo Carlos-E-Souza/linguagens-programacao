@@ -9,145 +9,145 @@ import (
 	"github.com/Carlos-E-Souza/linguagens-programacao/teste-carga/internal/protocol"
 )
 
-var t0 = time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
+var startTime = time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
 
-func msg(clientID string, conv, sender, seq int64) protocol.Message {
-	return protocol.Message{ClientID: clientID, ConversationID: conv, SenderID: sender, Sequence: seq}
+func newTestMessage(clientID string, conversationID, sender, sequence int64) protocol.Message {
+	return protocol.Message{ClientID: clientID, ConversationID: conversationID, SenderID: sender, Sequence: sequence}
 }
 
-func TestRecorderHappyPath(t *testing.T) {
-	r := NewRecorder(t0)
-	r.Sent("c1", 1, "group", 1, []int64{2, 3}, t0)
-	r.Acked("c1", t0.Add(5*time.Millisecond))
-	r.Received(2, msg("c1", 1, 1, 1), t0.Add(10*time.Millisecond))
-	r.Received(3, msg("c1", 1, 1, 1), t0.Add(20*time.Millisecond))
+func TestRecorderHappyPath(test *testing.T) {
+	recorder := NewRecorder(startTime)
+	recorder.Sent("c1", 1, "group", 1, []int64{2, 3}, startTime)
+	recorder.Acked("c1", startTime.Add(5*time.Millisecond))
+	recorder.Received(2, newTestMessage("c1", 1, 1, 1), startTime.Add(10*time.Millisecond))
+	recorder.Received(3, newTestMessage("c1", 1, 1, 1), startTime.Add(20*time.Millisecond))
 
-	s := r.Finalize()
-	if s.Sent != 1 || s.Acked != 1 || s.Delivered != 2 || s.ExpectedDeliveries != 2 || s.MissingDeliveries != 0 || s.MissingAcks != 0 {
-		t.Fatalf("contagens inesperadas: %+v", s)
+	summary := recorder.Finalize()
+	if summary.Sent != 1 || summary.Acked != 1 || summary.Delivered != 2 || summary.ExpectedDeliveries != 2 || summary.MissingDeliveries != 0 || summary.MissingAcks != 0 {
+		test.Fatalf("contagens inesperadas: %+v", summary)
 	}
-	if s.Ack.P50 != 5*time.Millisecond {
-		t.Fatalf("ACK p50 = %v", s.Ack.P50)
+	if summary.Ack.P50 != 5*time.Millisecond {
+		test.Fatalf("ACK p50 = %v", summary.Ack.P50)
 	}
-	if s.DeliveryGroup.Max != 20*time.Millisecond || s.DeliveryGroup.Count != 2 {
-		t.Fatalf("entrega em grupo inesperada: %+v", s.DeliveryGroup)
+	if summary.DeliveryGroup.Max != 20*time.Millisecond || summary.DeliveryGroup.Count != 2 {
+		test.Fatalf("entrega em grupo inesperada: %+v", summary.DeliveryGroup)
 	}
-	if s.DeliveryDirect.Count != 0 {
-		t.Fatalf("entrega direta inesperada: %+v", s.DeliveryDirect)
-	}
-}
-
-func TestRecorderSeparatesKinds(t *testing.T) {
-	r := NewRecorder(t0)
-	r.Sent("d1", 5, "direct", 1, []int64{2}, t0)
-	r.Received(2, msg("d1", 5, 1, 1), t0.Add(7*time.Millisecond))
-	s := r.Finalize()
-	if s.DeliveryDirect.Count != 1 || s.DeliveryDirect.Max != 7*time.Millisecond || s.DeliveryGroup.Count != 0 {
-		t.Fatalf("separação por tipo falhou: direct=%+v group=%+v", s.DeliveryDirect, s.DeliveryGroup)
+	if summary.DeliveryDirect.Count != 0 {
+		test.Fatalf("entrega direta inesperada: %+v", summary.DeliveryDirect)
 	}
 }
 
-func TestRecorderIgnoresSenderEcho(t *testing.T) {
-	r := NewRecorder(t0)
-	r.Sent("c1", 1, "group", 1, []int64{2}, t0)
-	r.Received(1, msg("c1", 1, 1, 1), t0.Add(time.Millisecond))
-	r.Received(1, msg("c1", 1, 1, 1), t0.Add(2*time.Millisecond))
-	s := r.Finalize()
-	if s.Delivered != 0 || s.Duplicates != 0 || s.OrderViolations != 0 {
-		t.Fatalf("eco do remetente contado: %+v", s)
+func TestRecorderSeparatesKinds(test *testing.T) {
+	recorder := NewRecorder(startTime)
+	recorder.Sent("d1", 5, "direct", 1, []int64{2}, startTime)
+	recorder.Received(2, newTestMessage("d1", 5, 1, 1), startTime.Add(7*time.Millisecond))
+	summary := recorder.Finalize()
+	if summary.DeliveryDirect.Count != 1 || summary.DeliveryDirect.Max != 7*time.Millisecond || summary.DeliveryGroup.Count != 0 {
+		test.Fatalf("separação por tipo falhou: direct=%+v group=%+v", summary.DeliveryDirect, summary.DeliveryGroup)
 	}
 }
 
-func TestRecorderIgnoresUnknownClientID(t *testing.T) {
-	r := NewRecorder(t0)
-	r.Received(2, msg("de-outra-execucao", 1, 9, 1), t0)
-	r.Acked("de-outra-execucao", t0)
-	s := r.Finalize()
-	if s.Delivered != 0 || s.Acked != 0 || s.Duplicates != 0 {
-		t.Fatalf("client_id desconhecido contado: %+v", s)
+func TestRecorderIgnoresSenderEcho(test *testing.T) {
+	recorder := NewRecorder(startTime)
+	recorder.Sent("c1", 1, "group", 1, []int64{2}, startTime)
+	recorder.Received(1, newTestMessage("c1", 1, 1, 1), startTime.Add(time.Millisecond))
+	recorder.Received(1, newTestMessage("c1", 1, 1, 1), startTime.Add(2*time.Millisecond))
+	summary := recorder.Finalize()
+	if summary.Delivered != 0 || summary.Duplicates != 0 || summary.OrderViolations != 0 {
+		test.Fatalf("eco do remetente contado: %+v", summary)
 	}
 }
 
-func TestRecorderDuplicateAndOrder(t *testing.T) {
-	r := NewRecorder(t0)
-	r.Sent("a", 1, "group", 1, []int64{2}, t0)
-	r.Sent("b", 1, "group", 1, []int64{2}, t0)
-	r.Received(2, msg("a", 1, 1, 5), t0.Add(time.Millisecond))
-	r.Received(2, msg("a", 1, 1, 5), t0.Add(2*time.Millisecond))
-	r.Received(2, msg("b", 1, 1, 4), t0.Add(3*time.Millisecond))
-	s := r.Finalize()
-	if s.Duplicates != 1 {
-		t.Fatalf("duplicatas = %d, esperado 1", s.Duplicates)
-	}
-	if s.OrderViolations != 1 {
-		t.Fatalf("violações de ordem = %d, esperado 1", s.OrderViolations)
-	}
-	if s.Delivered != 2 {
-		t.Fatalf("entregues = %d, esperado 2", s.Delivered)
+func TestRecorderIgnoresUnknownClientID(test *testing.T) {
+	recorder := NewRecorder(startTime)
+	recorder.Received(2, newTestMessage("de-outra-execucao", 1, 9, 1), startTime)
+	recorder.Acked("de-outra-execucao", startTime)
+	summary := recorder.Finalize()
+	if summary.Delivered != 0 || summary.Acked != 0 || summary.Duplicates != 0 {
+		test.Fatalf("client_id desconhecido contado: %+v", summary)
 	}
 }
 
-func TestRecorderFinalizeCountsMissing(t *testing.T) {
-	r := NewRecorder(t0)
-	r.Sent("c1", 1, "group", 1, []int64{2, 3}, t0)
-	r.Received(2, msg("c1", 1, 1, 1), t0.Add(time.Millisecond))
-	s := r.Finalize()
-	if s.MissingAcks != 1 || s.MissingDeliveries != 1 || s.ExpectedDeliveries != 2 {
-		t.Fatalf("faltantes inesperados: %+v", s)
+func TestRecorderDuplicateAndOrder(test *testing.T) {
+	recorder := NewRecorder(startTime)
+	recorder.Sent("a", 1, "group", 1, []int64{2}, startTime)
+	recorder.Sent("b", 1, "group", 1, []int64{2}, startTime)
+	recorder.Received(2, newTestMessage("a", 1, 1, 5), startTime.Add(time.Millisecond))
+	recorder.Received(2, newTestMessage("a", 1, 1, 5), startTime.Add(2*time.Millisecond))
+	recorder.Received(2, newTestMessage("b", 1, 1, 4), startTime.Add(3*time.Millisecond))
+	summary := recorder.Finalize()
+	if summary.Duplicates != 1 {
+		test.Fatalf("duplicatas = %d, esperado 1", summary.Duplicates)
+	}
+	if summary.OrderViolations != 1 {
+		test.Fatalf("violações de ordem = %d, esperado 1", summary.OrderViolations)
+	}
+	if summary.Delivered != 2 {
+		test.Fatalf("entregues = %d, esperado 2", summary.Delivered)
 	}
 }
 
-func TestRecorderCounters(t *testing.T) {
-	r := NewRecorder(t0)
-	r.Error("not_member")
-	r.Error("not_member")
-	r.Status("read")
-	r.Disconnected(4)
-	s := r.Finalize()
-	if s.Errors["not_member"] != 2 || s.Statuses["read"] != 1 || s.Disconnects != 1 {
-		t.Fatalf("contadores inesperados: %+v", s)
+func TestRecorderFinalizeCountsMissing(test *testing.T) {
+	recorder := NewRecorder(startTime)
+	recorder.Sent("c1", 1, "group", 1, []int64{2, 3}, startTime)
+	recorder.Received(2, newTestMessage("c1", 1, 1, 1), startTime.Add(time.Millisecond))
+	summary := recorder.Finalize()
+	if summary.MissingAcks != 1 || summary.MissingDeliveries != 1 || summary.ExpectedDeliveries != 2 {
+		test.Fatalf("faltantes inesperados: %+v", summary)
 	}
 }
 
-func TestRecorderTimeline(t *testing.T) {
-	r := NewRecorder(t0)
-	r.Sent("a", 1, "direct", 1, []int64{2}, t0.Add(500*time.Millisecond))
-	r.Sent("b", 1, "direct", 1, []int64{2}, t0.Add(1500*time.Millisecond))
-	r.Acked("b", t0.Add(1600*time.Millisecond))
-	r.Received(2, msg("b", 1, 1, 1), t0.Add(2100*time.Millisecond))
-	s := r.Finalize()
-	if len(s.Timeline) != 3 {
-		t.Fatalf("timeline com %d baldes, esperado 3: %+v", len(s.Timeline), s.Timeline)
+func TestRecorderCounters(test *testing.T) {
+	recorder := NewRecorder(startTime)
+	recorder.Error("not_member")
+	recorder.Error("not_member")
+	recorder.Status("read")
+	recorder.Disconnected(4)
+	summary := recorder.Finalize()
+	if summary.Errors["not_member"] != 2 || summary.Statuses["read"] != 1 || summary.Disconnects != 1 {
+		test.Fatalf("contadores inesperados: %+v", summary)
 	}
-	if s.Timeline[0].Sent != 1 || s.Timeline[1].Sent != 1 || s.Timeline[1].Acked != 1 || s.Timeline[2].Delivered != 1 {
-		t.Fatalf("timeline inesperada: %+v", s.Timeline)
+}
+
+func TestRecorderTimeline(test *testing.T) {
+	recorder := NewRecorder(startTime)
+	recorder.Sent("a", 1, "direct", 1, []int64{2}, startTime.Add(500*time.Millisecond))
+	recorder.Sent("b", 1, "direct", 1, []int64{2}, startTime.Add(1500*time.Millisecond))
+	recorder.Acked("b", startTime.Add(1600*time.Millisecond))
+	recorder.Received(2, newTestMessage("b", 1, 1, 1), startTime.Add(2100*time.Millisecond))
+	summary := recorder.Finalize()
+	if len(summary.Timeline) != 3 {
+		test.Fatalf("timeline com %d baldes, esperado 3: %+v", len(summary.Timeline), summary.Timeline)
 	}
-	for i, b := range s.Timeline {
-		if b.Second != i {
-			t.Fatalf("balde %d com Second=%d", i, b.Second)
+	if summary.Timeline[0].Sent != 1 || summary.Timeline[1].Sent != 1 || summary.Timeline[1].Acked != 1 || summary.Timeline[2].Delivered != 1 {
+		test.Fatalf("timeline inesperada: %+v", summary.Timeline)
+	}
+	for index, bucket := range summary.Timeline {
+		if bucket.Second != index {
+			test.Fatalf("balde %d com Second=%d", index, bucket.Second)
 		}
 	}
 }
 
-func TestRecorderConcurrent(t *testing.T) {
-	r := NewRecorder(t0)
-	var wg sync.WaitGroup
-	for g := 0; g < 50; g++ {
-		wg.Add(1)
-		go func(g int) {
-			defer wg.Done()
-			for i := 0; i < 100; i++ {
-				id := fmt.Sprintf("%d-%d", g, i)
-				at := t0.Add(time.Duration(i) * time.Millisecond)
-				r.Sent(id, int64(g), "direct", int64(g), []int64{1000}, at)
-				r.Acked(id, at)
-				r.Received(1000, msg(id, int64(g), int64(g), int64(i+1)), at)
+func TestRecorderConcurrent(test *testing.T) {
+	recorder := NewRecorder(startTime)
+	var waitGroup sync.WaitGroup
+	for goroutineIndex := 0; goroutineIndex < 50; goroutineIndex++ {
+		waitGroup.Add(1)
+		go func(goroutineIndex int) {
+			defer waitGroup.Done()
+			for index := 0; index < 100; index++ {
+				clientID := fmt.Sprintf("%d-%d", goroutineIndex, index)
+				timestamp := startTime.Add(time.Duration(index) * time.Millisecond)
+				recorder.Sent(clientID, int64(goroutineIndex), "direct", int64(goroutineIndex), []int64{1000}, timestamp)
+				recorder.Acked(clientID, timestamp)
+				recorder.Received(1000, newTestMessage(clientID, int64(goroutineIndex), int64(goroutineIndex), int64(index+1)), timestamp)
 			}
-		}(g)
+		}(goroutineIndex)
 	}
-	wg.Wait()
-	s := r.Finalize()
-	if s.Sent != 5000 || s.Acked != 5000 || s.Delivered != 5000 || s.OrderViolations != 0 {
-		t.Fatalf("contagens concorrentes inesperadas: %+v", s)
+	waitGroup.Wait()
+	summary := recorder.Finalize()
+	if summary.Sent != 5000 || summary.Acked != 5000 || summary.Delivered != 5000 || summary.OrderViolations != 0 {
+		test.Fatalf("contagens concorrentes inesperadas: %+v", summary)
 	}
 }

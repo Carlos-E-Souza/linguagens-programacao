@@ -18,48 +18,48 @@ import (
 // Roda na goroutine do hub, então não pode bloquear: as únicas operações
 // permitidas aqui são buscas em mapa, atribuição de sequence e envios por
 // canal. Tudo o que envolve banco ou rede acontece em outra goroutine.
-func (h *Hub) handleIncoming(ctx context.Context, in inbound) {
-	switch in.env.Type {
+func (hub *Hub) handleIncoming(requestContext context.Context, incoming inbound) {
+	switch incoming.envelope.Type {
 	case ws.TypeMessageSend:
-		h.handleMessageSend(ctx, in)
+		hub.handleMessageSend(requestContext, incoming)
 	case ws.TypeMessageDelivered:
-		h.handleReceipt(ctx, in, models.StatusDelivered)
+		hub.handleReceipt(requestContext, incoming, models.StatusDelivered)
 	case ws.TypeMessageRead:
-		h.handleReceipt(ctx, in, models.StatusRead)
+		hub.handleReceipt(requestContext, incoming, models.StatusRead)
 	case ws.TypeSync:
-		h.handleSync(ctx, in)
+		hub.handleSync(requestContext, incoming)
 	default:
-		h.sendError(in.client, "unknown_type", "unsupported message type", "")
+		hub.sendError(incoming.client, "unknown_type", "unsupported message type", "")
 	}
 }
 
 // handleMessageSend valida, atribui uma sequence, confirma e distribui a
 // mensagem aos membros da conversa.
-func (h *Hub) handleMessageSend(ctx context.Context, in inbound) {
+func (hub *Hub) handleMessageSend(requestContext context.Context, incoming inbound) {
 	var payload ws.SendPayload
-	if err := json.Unmarshal(in.env.Data, &payload); err != nil {
-		h.sendError(in.client, "invalid_payload", "malformed message payload", "")
+	if failure := json.Unmarshal(incoming.envelope.Data, &payload); failure != nil {
+		hub.sendError(incoming.client, "invalid_payload", "malformed message payload", "")
 		return
 	}
 
-	senderID := in.client.UserID()
+	senderID := incoming.client.UserID()
 	payload.ClientID = strings.TrimSpace(payload.ClientID)
 	payload.Body = strings.TrimSpace(payload.Body)
 
 	if payload.ClientID == "" {
-		h.sendError(in.client, "missing_client_id", "client_id is required", "")
+		hub.sendError(incoming.client, "missing_client_id", "client_id is required", "")
 		return
 	}
 	if payload.ConversationID <= 0 {
-		h.sendError(in.client, "invalid_conversation_id", "conversation_id is required", payload.ClientID)
+		hub.sendError(incoming.client, "invalid_conversation_id", "conversation_id is required", payload.ClientID)
 		return
 	}
 	if payload.Body == "" {
-		h.sendError(in.client, "empty_body", "message body must not be empty", payload.ClientID)
+		hub.sendError(incoming.client, "empty_body", "message body must not be empty", payload.ClientID)
 		return
 	}
-	if len([]rune(payload.Body)) > h.cfg.MessageLimitChars {
-		h.sendError(in.client, "body_too_long",
+	if len([]rune(payload.Body)) > hub.configuration.MessageLimitChars {
+		hub.sendError(incoming.client, "body_too_long",
 			"message body exceeds the maximum length", payload.ClientID)
 		return
 	}
@@ -68,38 +68,38 @@ func (h *Hub) handleMessageSend(ctx context.Context, in inbound) {
 	// client_id e precisa receber a mesma resposta em vez de uma segunda
 	// cópia da mensagem.
 	key := ackKey{senderID: senderID, clientID: payload.ClientID}
-	if previous, ok := h.acks[key]; ok {
-		frame, err := encodeFrame(mustEnvelope(ws.TypeMessageAck, previous))
-		if err == nil {
-			in.client.trySend(frame)
+	if previous, found := hub.acks[key]; found {
+		frame, failure := encodeFrame(mustEnvelope(ws.TypeMessageAck, previous))
+		if failure == nil {
+			incoming.client.trySend(frame)
 		}
 		return
 	}
 
-	members, err := h.conversationMembers(ctx, payload.ConversationID)
-	if err != nil {
-		h.sendError(in.client, "conversation_not_found", "conversation not found", payload.ClientID)
+	members, failure := hub.conversationMembers(requestContext, payload.ConversationID)
+	if failure != nil {
+		hub.sendError(incoming.client, "conversation_not_found", "conversation not found", payload.ClientID)
 		return
 	}
 
 	if _, isMember := members[senderID]; !isMember {
 		// Responder como se a conversa não existisse evita revelar a
 		// existência dela a alguém de fora.
-		h.sendError(in.client, "not_a_member", "you are not a member of this conversation", payload.ClientID)
+		hub.sendError(incoming.client, "not_a_member", "you are not a member of this conversation", payload.ClientID)
 		return
 	}
 
 	// Run é o único escritor, então incrementar o contador aqui não gera
 	// corrida. Na primeira mensagem de uma conversa o valor é inicializado
 	// a partir do banco.
-	sequence, err := h.nextSequence(ctx, payload.ConversationID)
-	if err != nil {
-		h.sendError(in.client, "internal_error", "could not assign a sequence", payload.ClientID)
+	sequence, failure := hub.nextSequence(requestContext, payload.ConversationID)
+	if failure != nil {
+		hub.sendError(incoming.client, "internal_error", "could not assign a sequence", payload.ClientID)
 		return
 	}
 
 	now := time.Now().UTC()
-	msg := models.Message{
+	message := models.Message{
 		ConversationID: payload.ConversationID,
 		Sequence:       sequence,
 		SenderID:       senderID,
@@ -120,49 +120,49 @@ func (h *Hub) handleMessageSend(ctx context.Context, in inbound) {
 	// Até o pool responder, a mensagem fica em unsaved para que um sync
 	// que chegue nessa janela ainda a encontre.
 	var result <-chan models.Message
-	if h.persister != nil {
-		var err error
-		result, err = h.persister.Enqueue(ctx, msg)
-		if err != nil {
+	if hub.persister != nil {
+		var failure error
+		result, failure = hub.persister.Enqueue(requestContext, message)
+		if failure != nil {
 			// A mensagem não foi aceita, então nada dela pode sobrar: um
 			// ACK em cache responderia à nova tentativa do cliente como se
 			// ela tivesse sido gravada, e uma sequence consumida deixaria
 			// um buraco permanente que os clientes que preenchem lacunas
 			// nunca veriam fechado. Run é o único escritor e nada rodou
 			// desde nextSequence, então devolver o número é seguro.
-			slog.Error("enqueue failed", "conversation_id", msg.ConversationID, "error", err)
-			h.seqs[payload.ConversationID] = sequence - 1
-			h.sendError(in.client, "internal_error", "could not persist the message", payload.ClientID)
+			slog.Error("enqueue failed", "conversation_id", message.ConversationID, "error", failure)
+			hub.sequences[payload.ConversationID] = sequence - 1
+			hub.sendError(incoming.client, "internal_error", "could not persist the message", payload.ClientID)
 			return
 		}
-		h.rememberUnsaved(msg)
+		hub.rememberUnsaved(message)
 	}
 
 	// Só agora a mensagem foi realmente aceita: um reenvio do mesmo
 	// client_id recebe esta resposta em vez de uma segunda cópia.
-	h.rememberAck(key, ack)
+	hub.rememberAck(key, ack)
 
 	// Entrega a todos os membros, incluindo as outras conexões do
 	// remetente, para que uma segunda janela do mesmo usuário fique em dia.
-	newFrame, err := encodeFrame(mustEnvelope(ws.TypeMessageNew, msg))
-	if err != nil {
-		slog.Error("encode message.new failed", "error", err)
+	newFrame, failure := encodeFrame(mustEnvelope(ws.TypeMessageNew, message))
+	if failure != nil {
+		slog.Error("encode message.new failed", "error", failure)
 		return
 	}
 	for userID := range members {
-		h.deliverToUser(userID, newFrame)
+		hub.deliverToUser(userID, newFrame)
 	}
 
 	if result == nil {
 		// Sem persistência (testes): responde na hora, sem ID.
-		h.sendAck(in.client, ack)
+		hub.sendAck(incoming.client, ack)
 		return
 	}
 
 	// Uma goroutine por mensagem cuida do ACK, então o laço do hub nunca
 	// espera o disco. Ela não pode mexer no estado do hub; tudo o que
-	// descobre volta ao laço por h.persisted.
-	go h.awaitPersisted(in.client, key, ack, msg, result)
+	// descobre volta ao laço por hub.persisted.
+	go hub.awaitPersisted(incoming.client, key, ack, message, result)
 }
 
 // awaitPersisted envia o ACK quando o pool grava a mensagem, ou depois de
@@ -172,7 +172,7 @@ func (h *Hub) handleMessageSend(ctx context.Context, in inbound) {
 // timeout, porque o laço precisa saber quando a mensagem saiu da fila para
 // tirá-la de unsaved. O pool responde por toda mensagem, também em caso de
 // falha e durante o desligamento, então a espera termina.
-func (h *Hub) awaitPersisted(client *Client, key ackKey, ack ws.AckPayload, msg models.Message, result <-chan models.Message) {
+func (hub *Hub) awaitPersisted(client *Client, key ackKey, ack ws.AckPayload, message models.Message, result <-chan models.Message) {
 	timer := time.NewTimer(ackWaitTimeout)
 	defer timer.Stop()
 
@@ -183,8 +183,8 @@ func (h *Hub) awaitPersisted(client *Client, key ackKey, ack ws.AckPayload, msg 
 	case row = <-result:
 	case <-timer.C:
 		slog.Warn("ack sent before the message was stored",
-			"conversation_id", msg.ConversationID, "client_id", key.clientID)
-		h.sendAck(client, ack)
+			"conversation_id", message.ConversationID, "client_id", key.clientID)
+		hub.sendAck(client, ack)
 		acked = true
 		row = <-result
 	}
@@ -197,27 +197,27 @@ func (h *Hub) awaitPersisted(client *Client, key ackKey, ack ws.AckPayload, msg 
 	}
 
 	if !acked {
-		h.sendAck(client, final)
+		hub.sendAck(client, final)
 	}
 
 	select {
-	case h.persisted <- persistedMsg{
+	case hub.persisted <- persistedMessage{
 		key:            key,
 		ack:            final,
 		stored:         stored,
-		conversationID: msg.ConversationID,
-		sequence:       msg.Sequence,
+		conversationID: message.ConversationID,
+		sequence:       message.Sequence,
 	}:
-	case <-h.done:
+	case <-hub.done:
 		// O hub parou; não resta estado a atualizar.
 	}
 }
 
 // sendAck enfileira um frame message.ack para uma conexão.
-func (h *Hub) sendAck(client *Client, ack ws.AckPayload) {
-	frame, err := encodeFrame(mustEnvelope(ws.TypeMessageAck, ack))
-	if err != nil {
-		slog.Error("encode message.ack failed", "error", err)
+func (hub *Hub) sendAck(client *Client, ack ws.AckPayload) {
+	frame, failure := encodeFrame(mustEnvelope(ws.TypeMessageAck, ack))
+	if failure != nil {
+		slog.Error("encode message.ack failed", "error", failure)
 		return
 	}
 	client.trySend(frame)
@@ -225,28 +225,28 @@ func (h *Hub) sendAck(client *Client, ack ws.AckPayload) {
 
 // rememberUnsaved registra uma mensagem que o banco ainda não confirmou.
 // Run é o único chamador.
-func (h *Hub) rememberUnsaved(msg models.Message) {
-	byConv := h.unsaved[msg.ConversationID]
-	if byConv == nil {
-		byConv = make(map[int64]models.Message)
-		h.unsaved[msg.ConversationID] = byConv
+func (hub *Hub) rememberUnsaved(message models.Message) {
+	byConversation := hub.unsaved[message.ConversationID]
+	if byConversation == nil {
+		byConversation = make(map[int64]models.Message)
+		hub.unsaved[message.ConversationID] = byConversation
 	}
-	byConv[msg.Sequence] = msg
+	byConversation[message.Sequence] = message
 }
 
 // handlePersisted roda no laço quando o pool respondeu por uma mensagem: a
 // mensagem sai de unsaved, e o cache de deduplicação aprende o ID do banco
 // quando houver um.
-func (h *Hub) handlePersisted(pm persistedMsg) {
-	if byConv := h.unsaved[pm.conversationID]; byConv != nil {
-		delete(byConv, pm.sequence)
-		if len(byConv) == 0 {
-			delete(h.unsaved, pm.conversationID)
+func (hub *Hub) handlePersisted(persisted persistedMessage) {
+	if byConversation := hub.unsaved[persisted.conversationID]; byConversation != nil {
+		delete(byConversation, persisted.sequence)
+		if len(byConversation) == 0 {
+			delete(hub.unsaved, persisted.conversationID)
 		}
 	}
 
-	if pm.stored {
-		h.rememberAck(pm.key, pm.ack)
+	if persisted.stored {
+		hub.rememberAck(persisted.key, persisted.ack)
 	}
 }
 
@@ -261,22 +261,22 @@ const ackWaitTimeout = 2 * time.Second
 
 // nextSequence devolve o próximo número de sequence de uma conversa,
 // inicializando o contador em memória a partir do banco no primeiro uso.
-func (h *Hub) nextSequence(ctx context.Context, conversationID int64) (int64, error) {
-	current, ok := h.seqs[conversationID]
-	if !ok {
-		if h.store == nil {
+func (hub *Hub) nextSequence(requestContext context.Context, conversationID int64) (int64, error) {
+	current, found := hub.sequences[conversationID]
+	if !found {
+		if hub.store == nil {
 			current = 0
 		} else {
-			stored, err := h.store.LastSequence(ctx, conversationID)
-			if err != nil {
-				return 0, err
+			stored, failure := hub.store.LastSequence(requestContext, conversationID)
+			if failure != nil {
+				return 0, failure
 			}
 			current = stored
 		}
 	}
 
 	next := current + 1
-	h.seqs[conversationID] = next
+	hub.sequences[conversationID] = next
 
 	return next, nil
 }
@@ -286,39 +286,39 @@ func (h *Hub) nextSequence(ctx context.Context, conversationID int64) (int64, er
 // O status vai para os outros membros na hora. A gravação da marca é
 // entregue ao gravador de confirmações, que a junta em lote com as outras
 // confirmações dos milissegundos seguintes.
-func (h *Hub) handleReceipt(ctx context.Context, in inbound, status string) {
+func (hub *Hub) handleReceipt(requestContext context.Context, incoming inbound, status string) {
 	var payload ws.ReadReceiptPayload
-	if err := json.Unmarshal(in.env.Data, &payload); err != nil {
-		h.sendError(in.client, "invalid_payload", "malformed receipt payload", "")
+	if failure := json.Unmarshal(incoming.envelope.Data, &payload); failure != nil {
+		hub.sendError(incoming.client, "invalid_payload", "malformed receipt payload", "")
 		return
 	}
 	if payload.UpToSequence <= 0 {
-		h.sendError(in.client, "invalid_sequence", "up_to_sequence must be a positive integer", "")
+		hub.sendError(incoming.client, "invalid_sequence", "up_to_sequence must be a positive integer", "")
 		return
 	}
 
-	userID := in.client.UserID()
+	userID := incoming.client.UserID()
 
-	members, err := h.conversationMembers(ctx, payload.ConversationID)
-	if err != nil {
-		h.sendError(in.client, "conversation_not_found", "conversation not found", "")
+	members, failure := hub.conversationMembers(requestContext, payload.ConversationID)
+	if failure != nil {
+		hub.sendError(incoming.client, "conversation_not_found", "conversation not found", "")
 		return
 	}
 	if _, isMember := members[userID]; !isMember {
-		h.sendError(in.client, "not_a_member", "you are not a member of this conversation", "")
+		hub.sendError(incoming.client, "not_a_member", "you are not a member of this conversation", "")
 		return
 	}
 
-	h.queueReceipt(payload.ConversationID, userID, payload.UpToSequence, status)
+	hub.queueReceipt(payload.ConversationID, userID, payload.UpToSequence, status)
 
-	statusFrame, err := encodeFrame(mustEnvelope(ws.TypeMessageStatus, ws.StatusPayload{
+	statusFrame, failure := encodeFrame(mustEnvelope(ws.TypeMessageStatus, ws.StatusPayload{
 		ConversationID: payload.ConversationID,
 		UserID:         userID,
 		UpToSequence:   payload.UpToSequence,
 		Status:         status,
 	}))
-	if err != nil {
-		slog.Error("encode message.status failed", "error", err)
+	if failure != nil {
+		slog.Error("encode message.status failed", "error", failure)
 		return
 	}
 
@@ -326,7 +326,7 @@ func (h *Hub) handleReceipt(ctx context.Context, in inbound, status string) {
 		if memberID == userID {
 			continue
 		}
-		h.deliverToUser(memberID, statusFrame)
+		hub.deliverToUser(memberID, statusFrame)
 	}
 }
 
@@ -336,20 +336,20 @@ func (h *Hub) handleReceipt(ctx context.Context, in inbound, status string) {
 // Quando a fila está cheia, a gravação é pulada e registrada no log. Nada
 // se perde de vez: as marcas são cumulativas, então a próxima confirmação
 // do membro carrega esta junto.
-func (h *Hub) queueReceipt(conversationID, userID, upTo int64, status string) {
-	if h.store == nil {
+func (hub *Hub) queueReceipt(conversationID, userID, upTo int64, status string) {
+	if hub.store == nil {
 		return
 	}
 
-	r := db.Receipt{ConversationID: conversationID, UserID: userID}
+	receipt := db.Receipt{ConversationID: conversationID, UserID: userID}
 	if status == models.StatusRead {
-		r.Read = upTo
+		receipt.Read = upTo
 	} else {
-		r.Delivered = upTo
+		receipt.Delivered = upTo
 	}
 
 	select {
-	case h.receipts <- r:
+	case hub.receipts <- receipt:
 	default:
 		slog.Warn("receipt queue full, skipping write",
 			"conversation_id", conversationID, "user_id", userID, "status", status)
@@ -361,8 +361,8 @@ func (h *Hub) queueReceipt(conversationID, userID, upTo int64, status string) {
 // grava numa transação a cada receiptFlushEvery ou quando há
 // maxReceiptBatch membros pendentes. Retorna depois que a fila é fechada e
 // despachada.
-func (h *Hub) runReceiptWriter() {
-	defer h.wg.Done()
+func (hub *Hub) runReceiptWriter() {
+	defer hub.waitGroup.Done()
 
 	type memberKey struct{ conversationID, userID int64 }
 	pending := make(map[memberKey]db.Receipt)
@@ -373,16 +373,16 @@ func (h *Hub) runReceiptWriter() {
 		}
 
 		batch := make([]db.Receipt, 0, len(pending))
-		for _, r := range pending {
-			batch = append(batch, r)
+		for _, receipt := range pending {
+			batch = append(batch, receipt)
 		}
 		clear(pending)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		requestContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		if err := h.store.ApplyReceipts(ctx, batch); err != nil {
-			slog.Error("persist receipts failed", "count", len(batch), "error", err)
+		if failure := hub.store.ApplyReceipts(requestContext, batch); failure != nil {
+			slog.Error("persist receipts failed", "count", len(batch), "error", failure)
 		}
 	}
 
@@ -391,17 +391,17 @@ func (h *Hub) runReceiptWriter() {
 
 	for {
 		select {
-		case r, ok := <-h.receipts:
-			if !ok {
+		case receipt, found := <-hub.receipts:
+			if !found {
 				flush()
 				return
 			}
 
-			key := memberKey{r.ConversationID, r.UserID}
+			key := memberKey{receipt.ConversationID, receipt.UserID}
 			current := pending[key]
-			current.ConversationID, current.UserID = r.ConversationID, r.UserID
-			current.Delivered = max(current.Delivered, r.Delivered)
-			current.Read = max(current.Read, r.Read)
+			current.ConversationID, current.UserID = receipt.ConversationID, receipt.UserID
+			current.Delivered = max(current.Delivered, receipt.Delivered)
+			current.Read = max(current.Read, receipt.Read)
 			pending[key] = current
 
 			if len(pending) >= maxReceiptBatch {
@@ -420,35 +420,35 @@ func (h *Hub) runReceiptWriter() {
 const maxSyncMessagesPerConversation = 500
 
 // handleSync envia as mensagens que um cliente reconectando perdeu.
-func (h *Hub) handleSync(ctx context.Context, in inbound) {
+func (hub *Hub) handleSync(requestContext context.Context, incoming inbound) {
 	var payload ws.SyncPayload
-	if err := json.Unmarshal(in.env.Data, &payload); err != nil {
-		h.sendError(in.client, "invalid_payload", "malformed sync payload", "")
+	if failure := json.Unmarshal(incoming.envelope.Data, &payload); failure != nil {
+		hub.sendError(incoming.client, "invalid_payload", "malformed sync payload", "")
 		return
 	}
 
-	userID := in.client.UserID()
-	client := in.client
+	userID := incoming.client.UserID()
+	client := incoming.client
 
 	// Tira uma foto das mensagens que o banco ainda não confirmou. Ela é
 	// tirada aqui, no laço, antes da consulta abaixo: uma mensagem gravada
 	// depois da foto está nela, e uma gravada antes está no banco, então a
 	// combinação não perde nenhuma. Mensagens aceitas depois da foto chegam
 	// a esta conexão ao vivo, já que ela está registrada.
-	unsaved := make(map[int64][]models.Message, len(h.unsaved))
-	for convID, byConv := range h.unsaved {
-		for _, msg := range byConv {
-			unsaved[convID] = append(unsaved[convID], msg)
+	unsaved := make(map[int64][]models.Message, len(hub.unsaved))
+	for conversationID, byConversation := range hub.unsaved {
+		for _, message := range byConversation {
+			unsaved[conversationID] = append(unsaved[conversationID], message)
 		}
 	}
 
 	// Montar o preenchimento lê o banco, então roda fora do laço do hub; os
 	// frames são enfileirados pelo mesmo canal com buffer.
 	go func() {
-		syncCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		syncContext, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		if h.store == nil {
+		if hub.store == nil {
 			return
 		}
 
@@ -456,30 +456,30 @@ func (h *Hub) handleSync(ctx context.Context, in inbound) {
 		// conversas que ele não mencionou (um grupo criado enquanto estava
 		// offline, por exemplo).
 		known := make(map[int64]int64, len(payload.Conversations))
-		for _, c := range payload.Conversations {
-			known[c.ConversationID] = c.LastSequence
+		for _, conversationSequence := range payload.Conversations {
+			known[conversationSequence.ConversationID] = conversationSequence.LastSequence
 		}
 
-		conversations, err := h.store.ListUserConversations(syncCtx, userID)
-		if err != nil {
-			slog.Error("sync: list conversations failed", "user_id", userID, "error", err)
+		conversations, failure := hub.store.ListUserConversations(syncContext, userID)
+		if failure != nil {
+			slog.Error("sync: list conversations failed", "user_id", userID, "error", failure)
 			return
 		}
 
-		for _, conv := range conversations {
-			from := known[conv.ID]
+		for _, conversation := range conversations {
+			from := known[conversation.ID]
 
-			stored, err := h.store.ListMessagesAfter(syncCtx, conv.ID, from, maxSyncMessagesPerConversation)
-			if err != nil {
-				slog.Error("sync: list messages failed", "conversation_id", conv.ID, "error", err)
+			stored, failure := hub.store.ListMessagesAfter(syncContext, conversation.ID, from, maxSyncMessagesPerConversation)
+			if failure != nil {
+				slog.Error("sync: list messages failed", "conversation_id", conversation.ID, "error", failure)
 				continue
 			}
 
-			messages := mergeBackfill(stored, unsaved[conv.ID], from, maxSyncMessagesPerConversation)
+			messages := mergeBackfill(stored, unsaved[conversation.ID], from, maxSyncMessagesPerConversation)
 
-			for _, msg := range messages {
-				frame, err := encodeFrame(mustEnvelope(ws.TypeMessageNew, msg))
-				if err != nil {
+			for _, message := range messages {
+				frame, failure := encodeFrame(mustEnvelope(ws.TypeMessageNew, message))
+				if failure != nil {
 					continue
 				}
 				if !client.trySend(frame) {
@@ -489,15 +489,15 @@ func (h *Hub) handleSync(ctx context.Context, in inbound) {
 					// abaixo — sem ele o cliente esperaria para sempre,
 					// sem saber que o preenchimento terminou.
 					slog.Warn("sync: client queue full, truncating backfill",
-						"user_id", userID, "conversation_id", conv.ID)
+						"user_id", userID, "conversation_id", conversation.ID)
 					break
 				}
 			}
 		}
 
-		endFrame, err := encodeFrame(ws.Envelope{Type: ws.TypeSyncEnd})
-		if err != nil {
-			slog.Error("sync: encode sync.end failed", "error", err)
+		endFrame, failure := encodeFrame(ws.Envelope{Type: ws.TypeSyncEnd})
+		if failure != nil {
+			slog.Error("sync: encode sync.end failed", "error", failure)
 			return
 		}
 		if !client.trySend(endFrame) {
@@ -516,21 +516,21 @@ func mergeBackfill(stored, unsaved []models.Message, after int64, limit int) []m
 	}
 
 	bySequence := make(map[int64]models.Message, len(stored)+len(unsaved))
-	for _, msg := range unsaved {
-		if msg.Sequence > after {
-			bySequence[msg.Sequence] = msg
+	for _, message := range unsaved {
+		if message.Sequence > after {
+			bySequence[message.Sequence] = message
 		}
 	}
 	// As linhas gravadas prevalecem: elas trazem o ID do banco.
-	for _, msg := range stored {
-		bySequence[msg.Sequence] = msg
+	for _, message := range stored {
+		bySequence[message.Sequence] = message
 	}
 
 	merged := make([]models.Message, 0, len(bySequence))
-	for _, msg := range bySequence {
-		merged = append(merged, msg)
+	for _, message := range bySequence {
+		merged = append(merged, message)
 	}
-	sort.Slice(merged, func(i, j int) bool { return merged[i].Sequence < merged[j].Sequence })
+	sort.Slice(merged, func(left, right int) bool { return merged[left].Sequence < merged[right].Sequence })
 
 	if len(merged) > limit {
 		merged = merged[:limit]
@@ -539,14 +539,14 @@ func mergeBackfill(stored, unsaved []models.Message, after int64, limit int) []m
 }
 
 // sendError informa uma requisição rejeitada ao cliente que a fez.
-func (h *Hub) sendError(client *Client, code, message, clientID string) {
-	frame, err := encodeFrame(mustEnvelope(ws.TypeError, ws.ErrorPayload{
+func (hub *Hub) sendError(client *Client, code, message, clientID string) {
+	frame, failure := encodeFrame(mustEnvelope(ws.TypeError, ws.ErrorPayload{
 		Code:     code,
 		Message:  message,
 		ClientID: clientID,
 	}))
-	if err != nil {
-		slog.Error("encode error frame failed", "error", err)
+	if failure != nil {
+		slog.Error("encode error frame failed", "error", failure)
 		return
 	}
 	client.trySend(frame)

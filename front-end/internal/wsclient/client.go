@@ -44,58 +44,58 @@ type Envelope struct {
 
 // NewEnvelope monta um envelope serializando data.
 func NewEnvelope(kind string, data any) (Envelope, error) {
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return Envelope{}, fmt.Errorf("wsclient: serializar %s: %w", kind, err)
+	encoded, failure := json.Marshal(data)
+	if failure != nil {
+		return Envelope{}, fmt.Errorf("wsclient: serializar %s: %w", kind, failure)
 	}
-	return Envelope{Type: kind, Data: raw}, nil
+	return Envelope{Type: kind, Data: encoded}, nil
 }
 
 // Options ajusta os tempos do cliente. Valores zero usam os padrões.
 type Options struct {
-	PingInterval     time.Duration // intervalo do heartbeat (padrão 25s)
-	PingTimeout      time.Duration // prazo para o pong (padrão 10s)
-	WriteTimeout     time.Duration // prazo de cada escrita (padrão 10s)
-	DialTimeout      time.Duration // prazo do handshake (padrão 10s)
-	BackoffBase      time.Duration // primeira espera da reconexão (padrão 1s)
-	BackoffMax       time.Duration // espera máxima da reconexão (padrão 30s)
-	ShutdownDelay    time.Duration // espera após server.shutdown (padrão 2s)
-	SendBufferSize   int           // tamanho do canal de envio (padrão 64)
-	ReceivedBuffSize int           // tamanho do canal Received (padrão 64)
+	PingInterval       time.Duration // intervalo do heartbeat (padrão 25s)
+	PingTimeout        time.Duration // prazo para o pong (padrão 10s)
+	WriteTimeout       time.Duration // prazo de cada escrita (padrão 10s)
+	DialTimeout        time.Duration // prazo do handshake (padrão 10s)
+	BackoffBase        time.Duration // primeira espera da reconexão (padrão 1s)
+	BackoffMax         time.Duration // espera máxima da reconexão (padrão 30s)
+	ShutdownDelay      time.Duration // espera após server.shutdown (padrão 2s)
+	SendBufferSize     int           // tamanho do canal de envio (padrão 64)
+	ReceivedBufferSize int           // tamanho do canal Received (padrão 64)
 }
 
-func (o *Options) withDefaults() {
-	set := func(d *time.Duration, v time.Duration) {
-		if *d == 0 {
-			*d = v
+func (options *Options) withDefaults() {
+	setDefault := func(duration *time.Duration, value time.Duration) {
+		if *duration == 0 {
+			*duration = value
 		}
 	}
-	set(&o.PingInterval, 25*time.Second)
-	set(&o.PingTimeout, 10*time.Second)
-	set(&o.WriteTimeout, 10*time.Second)
-	set(&o.DialTimeout, 10*time.Second)
-	set(&o.BackoffBase, time.Second)
-	set(&o.BackoffMax, 30*time.Second)
-	set(&o.ShutdownDelay, 2*time.Second)
-	if o.SendBufferSize == 0 {
-		o.SendBufferSize = 64
+	setDefault(&options.PingInterval, 25*time.Second)
+	setDefault(&options.PingTimeout, 10*time.Second)
+	setDefault(&options.WriteTimeout, 10*time.Second)
+	setDefault(&options.DialTimeout, 10*time.Second)
+	setDefault(&options.BackoffBase, time.Second)
+	setDefault(&options.BackoffMax, 30*time.Second)
+	setDefault(&options.ShutdownDelay, 2*time.Second)
+	if options.SendBufferSize == 0 {
+		options.SendBufferSize = 64
 	}
-	if o.ReceivedBuffSize == 0 {
-		o.ReceivedBuffSize = 64
+	if options.ReceivedBufferSize == 0 {
+		options.ReceivedBufferSize = 64
 	}
 }
 
 // Client mantém uma conexão WebSocket com reconexão automática. Run controla o ciclo de vida; Send e Received
 // são a entrada e a saída de envelopes.
 type Client struct {
-	url   string
-	token func() string
-	opts  Options
+	url     string
+	token   func() string
+	options Options
 
 	send     chan []byte
 	received chan Envelope
 
-	mu        sync.Mutex
+	mutex     sync.Mutex
 	state     string
 	connected bool
 
@@ -106,261 +106,261 @@ type Client struct {
 }
 
 // New cria um cliente para wsURL. token é consultado a cada tentativa de conexão.
-func New(wsURL string, token func() string, opts Options) *Client {
-	opts.withDefaults()
+func New(wsURL string, token func() string, options Options) *Client {
+	options.withDefaults()
 	return &Client{
 		url:      wsURL,
 		token:    token,
-		opts:     opts,
-		send:     make(chan []byte, opts.SendBufferSize),
-		received: make(chan Envelope, opts.ReceivedBuffSize),
+		options:  options,
+		send:     make(chan []byte, options.SendBufferSize),
+		received: make(chan Envelope, options.ReceivedBufferSize),
 		state:    StateDisconnected,
 	}
 }
 
 // URLFromServer converte a URL HTTP do servidor na URL do WebSocket (http→ws, https→wss, caminho /ws).
 func URLFromServer(serverURL string) (string, error) {
-	u, err := url.Parse(serverURL)
-	if err != nil {
-		return "", fmt.Errorf("wsclient: SERVER_URL inválida: %w", err)
+	parsedURL, failure := url.Parse(serverURL)
+	if failure != nil {
+		return "", fmt.Errorf("wsclient: SERVER_URL inválida: %w", failure)
 	}
-	switch u.Scheme {
+	switch parsedURL.Scheme {
 	case "http":
-		u.Scheme = "ws"
+		parsedURL.Scheme = "ws"
 	case "https":
-		u.Scheme = "wss"
+		parsedURL.Scheme = "wss"
 	default:
-		return "", fmt.Errorf("wsclient: esquema %q não suportado em SERVER_URL", u.Scheme)
+		return "", fmt.Errorf("wsclient: esquema %q não suportado em SERVER_URL", parsedURL.Scheme)
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/ws"
-	return u.String(), nil
+	parsedURL.Path = strings.TrimRight(parsedURL.Path, "/") + "/ws"
+	return parsedURL.String(), nil
 }
 
 // Received entrega os envelopes recebidos do servidor (exceto os tratados internamente).
-func (c *Client) Received() <-chan Envelope {
-	return c.received
+func (client *Client) Received() <-chan Envelope {
+	return client.received
 }
 
 // State devolve o estado atual da conexão.
-func (c *Client) State() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.state
+func (client *Client) State() string {
+	client.mutex.Lock()
+	defer client.mutex.Unlock()
+	return client.state
 }
 
 // Send coloca um envelope no buffer de saída. Falha sem bloquear se não houver conexão ou se o buffer estiver cheio;
 // a garantia de entrega fica com a fila de pendentes, que reenvia o que não recebeu ACK.
-func (c *Client) Send(env Envelope) error {
-	data, err := json.Marshal(env)
-	if err != nil {
-		return fmt.Errorf("wsclient: serializar envelope: %w", err)
+func (client *Client) Send(envelope Envelope) error {
+	data, failure := json.Marshal(envelope)
+	if failure != nil {
+		return fmt.Errorf("wsclient: serializar envelope: %w", failure)
 	}
-	c.mu.Lock()
-	connected := c.connected
-	c.mu.Unlock()
+	client.mutex.Lock()
+	connected := client.connected
+	client.mutex.Unlock()
 	if !connected {
 		return ErrNotConnected
 	}
 	select {
-	case c.send <- data:
+	case client.send <- data:
 		return nil
 	default:
 		return ErrSendBufferFull
 	}
 }
 
-// Run conecta e mantém a conexão até ctx ser cancelado (devolve ctx.Err()) ou o servidor recusar o token
+// Run conecta e mantém a conexão até requestContext ser cancelado (devolve requestContext.Err()) ou o servidor recusar o token
 // (devolve ErrUnauthorized). Entre as tentativas espera com backoff exponencial e jitter.
-func (c *Client) Run(ctx context.Context) error {
-	defer c.setState(StateDisconnected)
+func (client *Client) Run(requestContext context.Context) error {
+	defer client.setState(StateDisconnected)
 	attempt := 0
 	for {
 		// Primeira tentativa de um ciclo aparece como "conectando"; depois de uma falha, "sem conexão" até voltar.
 		if attempt == 0 {
-			c.setState(StateConnecting)
+			client.setState(StateConnecting)
 		}
-		conn, err := c.dial(ctx)
-		if err != nil {
-			if errors.Is(err, ErrUnauthorized) {
-				return err
+		connection, failure := client.dial(requestContext)
+		if failure != nil {
+			if errors.Is(failure, ErrUnauthorized) {
+				return failure
 			}
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if requestContext.Err() != nil {
+				return requestContext.Err()
 			}
-			c.setState(StateDisconnected)
-			if !sleep(ctx, backoff(attempt, c.opts.BackoffBase, c.opts.BackoffMax, rand.Float64)) {
-				return ctx.Err()
+			client.setState(StateDisconnected)
+			if !sleep(requestContext, backoff(attempt, client.options.BackoffBase, client.options.BackoffMax, rand.Float64)) {
+				return requestContext.Err()
 			}
 			attempt++
 			continue
 		}
 
 		attempt = 0
-		c.setConnected(true)
-		if c.OnConnected != nil {
-			c.OnConnected()
+		client.setConnected(true)
+		if client.OnConnected != nil {
+			client.OnConnected()
 		}
-		err = c.serve(ctx, conn)
-		c.setConnected(false)
+		failure = client.serve(requestContext, connection)
+		client.setConnected(false)
 
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if requestContext.Err() != nil {
+			return requestContext.Err()
 		}
-		if errors.Is(err, errServerShutdown) {
+		if errors.Is(failure, errServerShutdown) {
 			// O servidor avisou que vai desligar: dá um tempo para ele voltar antes de tentar de novo.
-			c.setState(StateConnecting)
-			if !sleep(ctx, c.opts.ShutdownDelay) {
-				return ctx.Err()
+			client.setState(StateConnecting)
+			if !sleep(requestContext, client.options.ShutdownDelay) {
+				return requestContext.Err()
 			}
 		}
 	}
 }
 
 // dial faz o handshake enviando o token no header Authorization.
-func (c *Client) dial(ctx context.Context) (*websocket.Conn, error) {
-	dialCtx, cancel := context.WithTimeout(ctx, c.opts.DialTimeout)
+func (client *Client) dial(requestContext context.Context) (*websocket.Conn, error) {
+	dialContext, cancel := context.WithTimeout(requestContext, client.options.DialTimeout)
 	defer cancel()
 	header := http.Header{}
-	if token := c.token(); token != "" {
+	if token := client.token(); token != "" {
 		header.Set("Authorization", "Bearer "+token)
 	}
-	conn, resp, err := websocket.Dial(dialCtx, c.url, &websocket.DialOptions{HTTPHeader: header})
-	if err != nil {
-		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
+	connection, response, failure := websocket.Dial(dialContext, client.url, &websocket.DialOptions{HTTPHeader: header})
+	if failure != nil {
+		if response != nil && response.StatusCode == http.StatusUnauthorized {
 			return nil, ErrUnauthorized
 		}
-		return nil, err
+		return nil, failure
 	}
-	return conn, nil
+	return connection, nil
 }
 
-// serve roda as goroutines de leitura e de escrita/heartbeat até uma delas falhar ou ctx ser cancelado.
-func (c *Client) serve(ctx context.Context, conn *websocket.Conn) error {
-	connCtx, cancel := context.WithCancel(ctx)
+// serve roda as goroutines de leitura e de escrita/heartbeat até uma delas falhar ou requestContext ser cancelado.
+func (client *Client) serve(requestContext context.Context, connection *websocket.Conn) error {
+	connectionContext, cancel := context.WithCancel(requestContext)
 	defer cancel()
 
-	errc := make(chan error, 2)
-	var wg sync.WaitGroup
-	wg.Add(2)
+	errorChannel := make(chan error, 2)
+	var waitGroup sync.WaitGroup
+	waitGroup.Add(2)
 	go func() {
-		defer wg.Done()
-		errc <- c.readLoop(connCtx, conn)
+		defer waitGroup.Done()
+		errorChannel <- client.readLoop(connectionContext, connection)
 	}()
 	go func() {
-		defer wg.Done()
-		errc <- c.writeLoop(connCtx, conn)
+		defer waitGroup.Done()
+		errorChannel <- client.writeLoop(connectionContext, connection)
 	}()
 
-	var err error
+	var failure error
 	select {
-	case err = <-errc:
-	case <-ctx.Done():
-		err = ctx.Err()
+	case failure = <-errorChannel:
+	case <-requestContext.Done():
+		failure = requestContext.Err()
 	}
 	cancel()
-	if ctx.Err() != nil {
-		conn.Close(websocket.StatusNormalClosure, "cliente encerrando")
+	if requestContext.Err() != nil {
+		connection.Close(websocket.StatusNormalClosure, "cliente encerrando")
 	} else {
-		conn.CloseNow()
+		connection.CloseNow()
 	}
-	wg.Wait()
-	return err
+	waitGroup.Wait()
+	return failure
 }
 
-func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {
+func (client *Client) readLoop(requestContext context.Context, connection *websocket.Conn) error {
 	for {
-		_, data, err := conn.Read(ctx)
-		if err != nil {
-			return err
+		_, data, failure := connection.Read(requestContext)
+		if failure != nil {
+			return failure
 		}
-		var env Envelope
-		if err := json.Unmarshal(data, &env); err != nil || env.Type == "" {
+		var envelope Envelope
+		if failure := json.Unmarshal(data, &envelope); failure != nil || envelope.Type == "" {
 			continue // frame inválido: ignora em vez de derrubar a conexão
 		}
-		if env.Type == typeServerShutdown {
+		if envelope.Type == typeServerShutdown {
 			return errServerShutdown
 		}
 		select {
-		case c.received <- env:
-		case <-ctx.Done():
-			return ctx.Err()
+		case client.received <- envelope:
+		case <-requestContext.Done():
+			return requestContext.Err()
 		}
 	}
 }
 
-func (c *Client) writeLoop(ctx context.Context, conn *websocket.Conn) error {
-	ticker := time.NewTicker(c.opts.PingInterval)
+func (client *Client) writeLoop(requestContext context.Context, connection *websocket.Conn) error {
+	ticker := time.NewTicker(client.options.PingInterval)
 	defer ticker.Stop()
 	for {
 		select {
-		case data := <-c.send:
-			writeCtx, cancel := context.WithTimeout(ctx, c.opts.WriteTimeout)
-			err := conn.Write(writeCtx, websocket.MessageText, data)
+		case data := <-client.send:
+			writeContext, cancel := context.WithTimeout(requestContext, client.options.WriteTimeout)
+			failure := connection.Write(writeContext, websocket.MessageText, data)
 			cancel()
-			if err != nil {
-				return err
+			if failure != nil {
+				return failure
 			}
 		case <-ticker.C:
 			// O pong é lido pela goroutine de leitura; sem resposta no prazo, a conexão é considerada morta.
-			pingCtx, cancel := context.WithTimeout(ctx, c.opts.PingTimeout)
-			err := conn.Ping(pingCtx)
+			pingContext, cancel := context.WithTimeout(requestContext, client.options.PingTimeout)
+			failure := connection.Ping(pingContext)
 			cancel()
-			if err != nil {
-				return fmt.Errorf("wsclient: heartbeat: %w", err)
+			if failure != nil {
+				return fmt.Errorf("wsclient: heartbeat: %w", failure)
 			}
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-requestContext.Done():
+			return requestContext.Err()
 		}
 	}
 }
 
-func (c *Client) setConnected(connected bool) {
-	c.mu.Lock()
-	c.connected = connected
-	c.mu.Unlock()
+func (client *Client) setConnected(connected bool) {
+	client.mutex.Lock()
+	client.connected = connected
+	client.mutex.Unlock()
 	if connected {
-		c.setState(StateConnected)
+		client.setState(StateConnected)
 		return
 	}
 	// Descarta o que sobrou no buffer: foi escrito para uma conexão que não existe mais.
 	for {
 		select {
-		case <-c.send:
+		case <-client.send:
 		default:
 			return
 		}
 	}
 }
 
-func (c *Client) setState(state string) {
-	c.mu.Lock()
-	changed := c.state != state
-	c.state = state
-	c.mu.Unlock()
-	if changed && c.OnState != nil {
-		c.OnState(state)
+func (client *Client) setState(state string) {
+	client.mutex.Lock()
+	changed := client.state != state
+	client.state = state
+	client.mutex.Unlock()
+	if changed && client.OnState != nil {
+		client.OnState(state)
 	}
 }
 
 // backoff calcula a espera da tentativa n: base·2ⁿ limitado a max, com jitter entre metade e o valor cheio.
-func backoff(attempt int, base, max time.Duration, random func() float64) time.Duration {
-	d := max
+func backoff(attempt int, baseDelay, maxDelay time.Duration, random func() float64) time.Duration {
+	delay := maxDelay
 	if attempt < 30 {
-		if exp := base << attempt; exp > 0 && exp < max {
-			d = exp
+		if exponentialDelay := baseDelay << attempt; exponentialDelay > 0 && exponentialDelay < maxDelay {
+			delay = exponentialDelay
 		}
 	}
-	return d/2 + time.Duration(random()*float64(d/2))
+	return delay/2 + time.Duration(random()*float64(delay/2))
 }
 
-// sleep espera d ou até ctx ser cancelado; devolve false se foi cancelado.
-func sleep(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
+// sleep espera delay ou até requestContext ser cancelado; devolve false se foi cancelado.
+func sleep(requestContext context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
 		return true
-	case <-ctx.Done():
+	case <-requestContext.Done():
 		return false
 	}
 }

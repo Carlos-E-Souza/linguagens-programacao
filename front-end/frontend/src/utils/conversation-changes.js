@@ -2,18 +2,18 @@
 // Uma resposta antiga do Go não pode apagar uma conversa ou presença mais recente.
 export function applyConversationChange(conversations, change) {
   if (change.type === 'updated') {
-    return [...conversations.filter((c) => c.id !== change.conversation.id), change.conversation];
+    return [...conversations.filter((conversation) => conversation.id !== change.conversation.id), change.conversation];
   }
   if (change.type === 'removed') {
-    return conversations.filter((c) => c.id !== change.id);
+    return conversations.filter((conversation) => conversation.id !== change.id);
   }
   if (change.type === 'presence') {
     return conversations.map((conversation) =>
-      conversation.members?.some((m) => m.user_id === change.userId && m.online !== change.online)
+      conversation.members?.some((member) => member.user_id === change.userId && member.online !== change.online)
         ? {
             ...conversation,
-            members: conversation.members.map((m) =>
-              m.user_id === change.userId ? { ...m, online: change.online } : m,
+            members: conversation.members.map((member) =>
+              member.user_id === change.userId ? { ...member, online: change.online } : member,
             ),
           }
         : conversation,

@@ -24,29 +24,29 @@ var migrationFS embed.FS
 // Cada arquivo roda na própria transação e o conjunto todo é controlado
 // pela tabela schema_version, então uma migração é aplicada exatamente uma
 // vez mesmo se o processo cair ou duas instâncias subirem juntas.
-func Migrate(ctx context.Context, handle *sql.DB) error {
-	if err := ensureVersionTable(ctx, handle); err != nil {
-		return err
+func Migrate(requestContext context.Context, handle *sql.DB) error {
+	if failure := ensureVersionTable(requestContext, handle); failure != nil {
+		return failure
 	}
 
-	applied, err := appliedVersions(ctx, handle)
-	if err != nil {
-		return err
+	applied, failure := appliedVersions(requestContext, handle)
+	if failure != nil {
+		return failure
 	}
 
-	files, err := migrationFiles()
-	if err != nil {
-		return err
+	files, failure := migrationFiles()
+	if failure != nil {
+		return failure
 	}
 
 	for _, name := range files {
 		version := versionOf(name)
-		if _, ok := applied[version]; ok {
+		if _, found := applied[version]; found {
 			continue
 		}
 
-		if err := applyMigration(ctx, handle, name, version); err != nil {
-			return err
+		if failure := applyMigration(requestContext, handle, name, version); failure != nil {
+			return failure
 		}
 
 		slog.Info("migration applied", "version", version, "file", name)
@@ -56,40 +56,40 @@ func Migrate(ctx context.Context, handle *sql.DB) error {
 }
 
 // ensureVersionTable cria a tabela de controle se ela não existir.
-func ensureVersionTable(ctx context.Context, handle *sql.DB) error {
+func ensureVersionTable(requestContext context.Context, handle *sql.DB) error {
 	const query = `
 		CREATE TABLE IF NOT EXISTS schema_version (
 			version    TEXT PRIMARY KEY,
 			applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`
 
-	if _, err := handle.ExecContext(ctx, query); err != nil {
-		return fmt.Errorf("create schema_version table: %w", err)
+	if _, failure := handle.ExecContext(requestContext, query); failure != nil {
+		return fmt.Errorf("create schema_version table: %w", failure)
 	}
 	return nil
 }
 
 // appliedVersions devolve o conjunto de migrações já registradas.
-func appliedVersions(ctx context.Context, handle *sql.DB) (map[string]struct{}, error) {
-	rows, err := handle.QueryContext(ctx, `SELECT version FROM schema_version`)
-	if err != nil {
-		return nil, fmt.Errorf("read schema_version: %w", err)
+func appliedVersions(requestContext context.Context, handle *sql.DB) (map[string]struct{}, error) {
+	rows, failure := handle.QueryContext(requestContext, `SELECT version FROM schema_version`)
+	if failure != nil {
+		return nil, fmt.Errorf("read schema_version: %w", failure)
 	}
 	defer rows.Close()
 
 	applied := make(map[string]struct{})
 	for rows.Next() {
 		var version string
-		if err := rows.Scan(&version); err != nil {
-			return nil, fmt.Errorf("scan schema_version: %w", err)
+		if failure := rows.Scan(&version); failure != nil {
+			return nil, fmt.Errorf("scan schema_version: %w", failure)
 		}
 		applied[version] = struct{}{}
 	}
 
 	// rows.Err informa uma falha que encerrou a iteração antes da hora; sem
 	// essa checagem, uma leitura truncada pareceria um resultado vazio.
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate schema_version: %w", err)
+	if failure := rows.Err(); failure != nil {
+		return nil, fmt.Errorf("iterate schema_version: %w", failure)
 	}
 
 	return applied, nil
@@ -98,9 +98,9 @@ func appliedVersions(ctx context.Context, handle *sql.DB) (map[string]struct{}, 
 // migrationFiles lista os arquivos SQL embutidos em ordem lexical, e por
 // isso eles levam um prefixo numérico (0001_...).
 func migrationFiles() ([]string, error) {
-	entries, err := fs.ReadDir(migrationFS, "migrations")
-	if err != nil {
-		return nil, fmt.Errorf("read embedded migrations: %w", err)
+	entries, failure := fs.ReadDir(migrationFS, "migrations")
+	if failure != nil {
+		return nil, fmt.Errorf("read embedded migrations: %w", failure)
 	}
 
 	var names []string
@@ -123,31 +123,31 @@ func versionOf(name string) string {
 // applyMigration roda um arquivo e o registra, as duas coisas numa única
 // transação: se o SQL falhar no meio, a linha de versão também é desfeita
 // e a migração é tentada de novo na próxima inicialização.
-func applyMigration(ctx context.Context, handle *sql.DB, name, version string) error {
-	content, err := migrationFS.ReadFile("migrations/" + name)
-	if err != nil {
-		return fmt.Errorf("read migration %s: %w", name, err)
+func applyMigration(requestContext context.Context, handle *sql.DB, name, version string) error {
+	content, failure := migrationFS.ReadFile("migrations/" + name)
+	if failure != nil {
+		return fmt.Errorf("read migration %s: %w", name, failure)
 	}
 
-	tx, err := handle.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin migration %s: %w", name, err)
+	transaction, failure := handle.BeginTx(requestContext, nil)
+	if failure != nil {
+		return fmt.Errorf("begin migration %s: %w", name, failure)
 	}
 	// Rollback não faz nada depois de um Commit bem-sucedido, então isto é
 	// seguro tanto no caminho de sucesso quanto no de falha.
-	defer tx.Rollback()
+	defer transaction.Rollback()
 
-	if _, err := tx.ExecContext(ctx, string(content)); err != nil {
-		return fmt.Errorf("apply migration %s: %w", name, err)
+	if _, failure := transaction.ExecContext(requestContext, string(content)); failure != nil {
+		return fmt.Errorf("apply migration %s: %w", name, failure)
 	}
 
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO schema_version (version) VALUES (?)`, version); err != nil {
-		return fmt.Errorf("record migration %s: %w", name, err)
+	if _, failure := transaction.ExecContext(requestContext,
+		`INSERT INTO schema_version (version) VALUES (?)`, version); failure != nil {
+		return fmt.Errorf("record migration %s: %w", name, failure)
 	}
 
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit migration %s: %w", name, err)
+	if failure := transaction.Commit(); failure != nil {
+		return fmt.Errorf("commit migration %s: %w", name, failure)
 	}
 
 	return nil

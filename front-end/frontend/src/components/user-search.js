@@ -1,4 +1,4 @@
-import { h, reconcileChildren, replaceChildren, setText, toggleClass } from '../utils/dom.js';
+import { buildElement, reconcileChildren, replaceChildren, setText, toggleClass } from '../utils/dom.js';
 import { icon } from '../utils/icons.js';
 import { createAvatar } from './avatar.js';
 
@@ -14,22 +14,22 @@ let nextId = 0;
  *          label, placeholder, disabled }
  */
 export function createUserSearch(props) {
-  const id = `user-search-${++nextId}`;
-  const input = h('input', {
+  const inputId = `user-search-${++nextId}`;
+  const input = buildElement('input', {
     class: 'field__input user-search__input',
-    id,
+    id: inputId,
     type: 'search',
     autocomplete: 'off',
     spellcheck: 'false',
-    'aria-controls': `${id}-results`,
+    'aria-controls': `${inputId}-results`,
   });
-  const status = h('p', { class: 'user-search__status', role: 'status' });
-  const list = h('ul', { class: 'user-search__results', id: `${id}-results`, 'aria-label': 'Resultados da busca' });
-  const label = h('label', { class: 'field__label', for: id });
-  const el = h(
+  const status = buildElement('p', { class: 'user-search__status', role: 'status' });
+  const list = buildElement('ul', { class: 'user-search__results', id: `${inputId}-results`, 'aria-label': 'Resultados da busca' });
+  const label = buildElement('label', { class: 'field__label', for: inputId });
+  const element = buildElement(
     'div',
     { class: 'user-search' },
-    h('div', { class: 'field' }, label, h('div', { class: 'user-search__control' }, icon('search'), input)),
+    buildElement('div', { class: 'field' }, label, buildElement('div', { class: 'user-search__control' }, icon('search'), input)),
     status,
     list,
   );
@@ -71,10 +71,10 @@ export function createUserSearch(props) {
       if (current !== request) return; // resposta de uma busca antiga
       users = found;
       error = '';
-    } catch (err) {
+    } catch (caughtError) {
       if (current !== request) return;
       users = [];
-      error = err?.message || 'Não foi possível buscar agora.';
+      error = caughtError?.message || 'Não foi possível buscar agora.';
     }
     loading = false;
     render();
@@ -82,22 +82,22 @@ export function createUserSearch(props) {
 
   function visible() {
     const excluded = new Set(props.excludeIds ?? []);
-    return users.filter((u) => !excluded.has(u.id));
+    return users.filter((user) => !excluded.has(user.id));
   }
 
   function createItem(user) {
     const avatar = createAvatar({ id: user.id, name: user.display_name, size: 'sm' });
-    const name = h('span', { class: 'user-search__name' });
-    const username = h('span', { class: 'user-search__username' });
-    const check = h('span', { class: 'user-search__check', 'aria-hidden': 'true' }, icon('check'));
-    const button = h(
+    const name = buildElement('span', { class: 'user-search__name' });
+    const username = buildElement('span', { class: 'user-search__username' });
+    const check = buildElement('span', { class: 'user-search__check', 'aria-hidden': 'true' }, icon('check'));
+    const button = buildElement(
       'button',
       { class: 'user-search__button', type: 'button', on: { click: () => props.onPick(item.user) } },
-      avatar.el,
-      h('span', { class: 'user-search__text' }, name, username),
+      avatar.element,
+      buildElement('span', { class: 'user-search__text' }, name, username),
       check,
     );
-    const item = { li: h('li', {}, button), button, avatar, name, username, check, user };
+    const item = { listItem: buildElement('li', {}, button), button, avatar, name, username, check, user };
     return item;
   }
 
@@ -119,19 +119,19 @@ export function createUserSearch(props) {
       item.button.disabled = Boolean(props.disabled);
       item.check.hidden = !props.multiple;
       if (props.multiple) {
-        const on = selected.has(user.id);
-        item.button.setAttribute('aria-pressed', String(on));
-        toggleClass(item.button, 'user-search__button--selected', on);
+        const isSelected = selected.has(user.id);
+        item.button.setAttribute('aria-pressed', String(isSelected));
+        toggleClass(item.button, 'user-search__button--selected', isSelected);
       } else {
         item.button.removeAttribute('aria-pressed');
       }
-      return item.li;
+      return item.listItem;
     });
     for (const key of items.keys()) if (!seen.has(key)) items.delete(key);
     reconcileChildren(list, nodes);
 
     if (!term) setText(status, 'Digite um nome ou nome de usuário para buscar.');
-    else if (loading) replaceChildren(status, h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Buscando…');
+    else if (loading) replaceChildren(status, buildElement('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Buscando…');
     else if (error) setText(status, error);
     else if (shown.length === 0) setText(status, 'Ninguém encontrado com esse nome.');
     else setText(status, `${shown.length} ${shown.length === 1 ? 'pessoa encontrada' : 'pessoas encontradas'}`);
@@ -148,7 +148,7 @@ export function createUserSearch(props) {
 
   update(props);
   return {
-    el,
+    element,
     update,
     focus: () => input.focus(),
     destroy() {

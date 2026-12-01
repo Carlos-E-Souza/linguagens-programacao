@@ -11,107 +11,107 @@ import (
 	"time"
 )
 
-func fixture(t *testing.T, name string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", name))
-	if err != nil {
-		t.Fatal(err)
+func fixture(test *testing.T, name string) []byte {
+	test.Helper()
+	data, failure := os.ReadFile(filepath.Join("testdata", name))
+	if failure != nil {
+		test.Fatal(failure)
 	}
 	return data
 }
 
-func TestParseGoroutines(t *testing.T) {
-	n, err := parseGoroutines(strings.NewReader(string(fixture(t, "goroutine.txt"))))
-	if err != nil || n != 14 {
-		t.Fatalf("parseGoroutines = %d, %v; esperado 14", n, err)
+func TestParseGoroutines(test *testing.T) {
+	count, failure := parseGoroutines(strings.NewReader(string(fixture(test, "goroutine.txt"))))
+	if failure != nil || count != 14 {
+		test.Fatalf("parseGoroutines = %d, %v; esperado 14", count, failure)
 	}
-	if _, err := parseGoroutines(strings.NewReader("outra coisa\n")); err == nil {
-		t.Fatal("esperava erro sem a linha de total")
+	if _, failure := parseGoroutines(strings.NewReader("outra coisa\n")); failure == nil {
+		test.Fatal("esperava erro sem a linha de total")
 	}
 }
 
-func TestParseHeap(t *testing.T) {
-	alloc, inuse, err := parseHeap(strings.NewReader(string(fixture(t, "heap.txt"))))
-	if err != nil || alloc != 1524488 || inuse != 2842624 {
-		t.Fatalf("parseHeap = %d, %d, %v", alloc, inuse, err)
+func TestParseHeap(test *testing.T) {
+	alloc, inuse, failure := parseHeap(strings.NewReader(string(fixture(test, "heap.txt"))))
+	if failure != nil || alloc != 1524488 || inuse != 2842624 {
+		test.Fatalf("parseHeap = %d, %d, %v", alloc, inuse, failure)
 	}
-	if _, _, err := parseHeap(strings.NewReader("# HeapAlloc = 10\n")); err == nil {
-		t.Fatal("esperava erro sem HeapInuse")
+	if _, _, failure := parseHeap(strings.NewReader("# HeapAlloc = 10\n")); failure == nil {
+		test.Fatal("esperava erro sem HeapInuse")
 	}
 }
 
 // fakePprof serve as fixtures nos caminhos do net/http/pprof.
-func fakePprof(t *testing.T) *httptest.Server {
-	t.Helper()
-	goroutines, heap := fixture(t, "goroutine.txt"), fixture(t, "heap.txt")
-	mux := http.NewServeMux()
-	mux.HandleFunc("/debug/pprof/", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("index")) })
-	mux.HandleFunc("/debug/pprof/goroutine", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(goroutines) })
-	mux.HandleFunc("/debug/pprof/heap", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("debug") == "1" {
-			_, _ = w.Write(heap)
+func fakePprof(test *testing.T) *httptest.Server {
+	test.Helper()
+	goroutines, heapProfile := fixture(test, "goroutine.txt"), fixture(test, "heap.txt")
+	router := http.NewServeMux()
+	router.HandleFunc("/debug/pprof/", func(writer http.ResponseWriter, httpRequest *http.Request) { _, _ = writer.Write([]byte("index")) })
+	router.HandleFunc("/debug/pprof/goroutine", func(writer http.ResponseWriter, httpRequest *http.Request) { _, _ = writer.Write(goroutines) })
+	router.HandleFunc("/debug/pprof/heap", func(writer http.ResponseWriter, httpRequest *http.Request) {
+		if httpRequest.URL.Query().Get("debug") == "1" {
+			_, _ = writer.Write(heapProfile)
 			return
 		}
-		_, _ = w.Write([]byte("heap-binario"))
+		_, _ = writer.Write([]byte("heap-binario"))
 	})
-	mux.HandleFunc("/debug/pprof/profile", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("cpu-" + r.URL.Query().Get("seconds")))
+	router.HandleFunc("/debug/pprof/profile", func(writer http.ResponseWriter, httpRequest *http.Request) {
+		_, _ = writer.Write([]byte("cpu-" + httpRequest.URL.Query().Get("seconds")))
 	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return srv
+	server := httptest.NewServer(router)
+	test.Cleanup(server.Close)
+	return server
 }
 
-func TestSamplerRun(t *testing.T) {
-	srv := fakePprof(t)
-	s := &Sampler{BaseURL: srv.URL, Interval: 10 * time.Millisecond}
-	if !s.Available(context.Background()) {
-		t.Fatal("Available = false")
+func TestSamplerRun(test *testing.T) {
+	server := fakePprof(test)
+	sampler := &Sampler{BaseURL: server.URL, Interval: 10 * time.Millisecond}
+	if !sampler.Available(context.Background()) {
+		test.Fatal("Available = false")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Millisecond)
+	requestContext, cancel := context.WithTimeout(context.Background(), 55*time.Millisecond)
 	defer cancel()
-	samples := s.Run(ctx, time.Now())
+	samples := sampler.Run(requestContext, time.Now())
 	if len(samples) < 3 {
-		t.Fatalf("%d amostras, esperado >= 3", len(samples))
+		test.Fatalf("%d amostras, esperado >= 3", len(samples))
 	}
 	if samples[0].Goroutines != 14 || samples[0].HeapAllocBytes != 1524488 || samples[0].HeapInuseBytes != 2842624 {
-		t.Fatalf("amostra inesperada: %+v", samples[0])
+		test.Fatalf("amostra inesperada: %+v", samples[0])
 	}
 }
 
-func TestSamplerCapture(t *testing.T) {
-	srv := fakePprof(t)
-	s := &Sampler{BaseURL: srv.URL}
-	dir := t.TempDir()
-	cpu, heap := filepath.Join(dir, "cpu.pprof"), filepath.Join(dir, "heap.pprof")
-	if err := s.CaptureCPU(context.Background(), 3, cpu); err != nil {
-		t.Fatalf("CaptureCPU: %v", err)
+func TestSamplerCapture(test *testing.T) {
+	server := fakePprof(test)
+	sampler := &Sampler{BaseURL: server.URL}
+	directory := test.TempDir()
+	cpuProfilePath, heapProfilePath := filepath.Join(directory, "cpu.pprof"), filepath.Join(directory, "heap.pprof")
+	if failure := sampler.CaptureCPU(context.Background(), 3, cpuProfilePath); failure != nil {
+		test.Fatalf("CaptureCPU: %v", failure)
 	}
-	if err := s.CaptureHeap(context.Background(), heap); err != nil {
-		t.Fatalf("CaptureHeap: %v", err)
+	if failure := sampler.CaptureHeap(context.Background(), heapProfilePath); failure != nil {
+		test.Fatalf("CaptureHeap: %v", failure)
 	}
-	if got, _ := os.ReadFile(cpu); string(got) != "cpu-3" {
-		t.Fatalf("cpu.pprof = %q", got)
+	if got, _ := os.ReadFile(cpuProfilePath); string(got) != "cpu-3" {
+		test.Fatalf("cpu.pprof = %q", got)
 	}
-	if got, _ := os.ReadFile(heap); string(got) != "heap-binario" {
-		t.Fatalf("heap.pprof = %q", got)
+	if got, _ := os.ReadFile(heapProfilePath); string(got) != "heap-binario" {
+		test.Fatalf("heap.pprof = %q", got)
 	}
 }
 
-func TestSamplerUnavailable(t *testing.T) {
-	srv := httptest.NewServer(http.NotFoundHandler())
-	url := srv.URL
-	srv.Close()
-	s := &Sampler{BaseURL: url, Interval: 5 * time.Millisecond}
-	if s.Available(context.Background()) {
-		t.Fatal("Available = true com servidor fechado")
+func TestSamplerUnavailable(test *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	url := server.URL
+	server.Close()
+	sampler := &Sampler{BaseURL: url, Interval: 5 * time.Millisecond}
+	if sampler.Available(context.Background()) {
+		test.Fatal("Available = true com servidor fechado")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	requestContext, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	if samples := s.Run(ctx, time.Now()); len(samples) != 0 {
-		t.Fatalf("amostras com servidor fechado: %d", len(samples))
+	if samples := sampler.Run(requestContext, time.Now()); len(samples) != 0 {
+		test.Fatalf("amostras com servidor fechado: %d", len(samples))
 	}
-	if err := s.CaptureHeap(context.Background(), filepath.Join(t.TempDir(), "h")); err == nil {
-		t.Fatal("CaptureHeap deveria falhar")
+	if failure := sampler.CaptureHeap(context.Background(), filepath.Join(test.TempDir(), "h")); failure == nil {
+		test.Fatal("CaptureHeap deveria falhar")
 	}
 }

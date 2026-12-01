@@ -8,10 +8,10 @@ export function createStore(initial) {
   return {
     get: () => state,
     set(patch) {
-      const prev = state;
+      const previous = state;
       const next = typeof patch === 'function' ? patch(state) : patch;
       state = { ...state, ...next };
-      for (const listener of listeners) listener(state, prev);
+      for (const listener of listeners) listener(state, previous);
     },
     /** Assina mudanças; devolve a função que cancela a assinatura. */
     subscribe(listener) {
@@ -44,7 +44,7 @@ export const store = createStore(initialState);
 
 /** Conversa aberta, ou null. */
 export function activeConversation(state) {
-  return state.conversations.find((c) => c.id === state.activeConversationId) ?? null;
+  return state.conversations.find((conversation) => conversation.id === state.activeConversationId) ?? null;
 }
 
 /** Página de mensagens de uma conversa (ou um estado vazio). */
@@ -54,5 +54,5 @@ export function messagesOf(state, conversationId) {
 
 /** Soma das não lidas, usada no título da janela. */
 export function totalUnread(state) {
-  return state.conversations.reduce((sum, c) => sum + (c.unread_count ?? 0), 0);
+  return state.conversations.reduce((sum, conversation) => sum + (conversation.unread_count ?? 0), 0);
 }

@@ -12,81 +12,81 @@ import (
 // dos membros nesse evento: quem já aparece em outra conversa mantém o indicador conhecido. Uma conversa nova
 // entra com o cursor de sincronização na última sequência: o histórico anterior é buscado sob demanda por
 // LoadMessages, e a sincronização só precisa recuperar o que chegar depois. Devolve se a conversa já existia.
-func (c *Cache) ApplyConversationUpdate(ctx context.Context, conv api.Conversation) (existed bool, err error) {
-	err = c.inTx(ctx, func(tx *sql.Tx) error {
-		var one int
-		switch err := tx.QueryRowContext(ctx, `SELECT 1 FROM conversations WHERE id = ?`, conv.ID).Scan(&one); err {
+func (localCache *Cache) ApplyConversationUpdate(requestContext context.Context, conversation api.Conversation) (existed bool, failure error) {
+	failure = localCache.inTransaction(requestContext, func(transaction *sql.Tx) error {
+		var exists int
+		switch failure := transaction.QueryRowContext(requestContext, `SELECT 1 FROM conversations WHERE id = ?`, conversation.ID).Scan(&exists); failure {
 		case nil:
 			existed = true
 		case sql.ErrNoRows:
 		default:
-			return err
+			return failure
 		}
 
 		online := make(map[int64]bool)
-		rows, err := tx.QueryContext(ctx, `SELECT user_id, MAX(online) FROM members GROUP BY user_id`)
-		if err != nil {
-			return err
+		rows, failure := transaction.QueryContext(requestContext, `SELECT user_id, MAX(online) FROM members GROUP BY user_id`)
+		if failure != nil {
+			return failure
 		}
 		for rows.Next() {
-			var id int64
-			var on bool
-			if err := rows.Scan(&id, &on); err != nil {
+			var userID int64
+			var isOnline bool
+			if failure := rows.Scan(&userID, &isOnline); failure != nil {
 				rows.Close()
-				return err
+				return failure
 			}
-			online[id] = on
+			online[userID] = isOnline
 		}
 		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
+		if failure := rows.Err(); failure != nil {
+			return failure
 		}
 
-		_, err = tx.ExecContext(ctx, `
+		_, failure = transaction.ExecContext(requestContext, `
 			INSERT INTO conversations (id, type, name, created_by, last_sequence, unread_count, created_at, last_activity)
 			VALUES (?, ?, ?, ?, ?, 0, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET type = excluded.type, name = excluded.name,
 			  created_by = excluded.created_by,
 			  last_sequence = MAX(conversations.last_sequence, excluded.last_sequence)`,
-			conv.ID, conv.Type, conv.Name, conv.CreatedBy, conv.LastSequence,
-			formatTime(conv.CreatedAt), formatTime(conv.CreatedAt))
-		if err != nil {
-			return err
+			conversation.ID, conversation.Type, conversation.Name, conversation.CreatedBy, conversation.LastSequence,
+			formatTime(conversation.CreatedAt), formatTime(conversation.CreatedAt))
+		if failure != nil {
+			return failure
 		}
 		if !existed {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO sync_cursors (conversation_id, last_sequence) VALUES (?, ?)
-				ON CONFLICT (conversation_id) DO NOTHING`, conv.ID, conv.LastSequence); err != nil {
-				return err
+			if _, failure := transaction.ExecContext(requestContext, `INSERT INTO sync_cursors (conversation_id, last_sequence) VALUES (?, ?)
+				ON CONFLICT (conversation_id) DO NOTHING`, conversation.ID, conversation.LastSequence); failure != nil {
+				return failure
 			}
 		}
 
-		if _, err := tx.ExecContext(ctx, `DELETE FROM members WHERE conversation_id = ?`, conv.ID); err != nil {
-			return err
+		if _, failure := transaction.ExecContext(requestContext, `DELETE FROM members WHERE conversation_id = ?`, conversation.ID); failure != nil {
+			return failure
 		}
-		for _, m := range conv.Members {
-			_, err := tx.ExecContext(ctx, `
+		for _, member := range conversation.Members {
+			_, failure := transaction.ExecContext(requestContext, `
 				INSERT INTO members (conversation_id, user_id, username, display_name, role, last_delivered, last_read,
 				  online, joined_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				conv.ID, m.UserID, m.Username, m.DisplayName, m.Role, m.LastDelivered, m.LastRead,
-				m.Online || online[m.UserID], formatTime(m.JoinedAt))
-			if err != nil {
-				return err
+				conversation.ID, member.UserID, member.Username, member.DisplayName, member.Role, member.LastDelivered, member.LastRead,
+				member.Online || online[member.UserID], formatTime(member.JoinedAt))
+			if failure != nil {
+				return failure
 			}
 		}
-		_, err = refreshOwnStatuses(ctx, tx, conv.ID)
-		return err
+		_, failure = refreshOwnStatuses(requestContext, transaction, conversation.ID)
+		return failure
 	})
-	return existed, wrap("atualizar conversa", err)
+	return existed, wrap("atualizar conversa", failure)
 }
 
 // DeleteConversation apaga a conversa com membros, mensagens e cursor (pelas chaves estrangeiras) e tira da fila
 // de envio o que ainda ia para ela: o usuário saiu ou foi removido.
-func (c *Cache) DeleteConversation(ctx context.Context, id int64) error {
-	return wrap("apagar conversa", c.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM send_queue WHERE conversation_id = ?`, id); err != nil {
-			return err
+func (localCache *Cache) DeleteConversation(requestContext context.Context, conversationID int64) error {
+	return wrap("apagar conversa", localCache.inTransaction(requestContext, func(transaction *sql.Tx) error {
+		if _, failure := transaction.ExecContext(requestContext, `DELETE FROM send_queue WHERE conversation_id = ?`, conversationID); failure != nil {
+			return failure
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM conversations WHERE id = ?`, id)
-		return err
+		_, failure := transaction.ExecContext(requestContext, `DELETE FROM conversations WHERE id = ?`, conversationID)
+		return failure
 	}))
 }

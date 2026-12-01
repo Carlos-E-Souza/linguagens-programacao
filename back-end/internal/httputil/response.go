@@ -29,27 +29,27 @@ type ErrorBody struct {
 // O corpo é serializado antes de qualquer header ser escrito de propósito:
 // se a serialização falhasse depois de WriteHeader, já teríamos enviado um
 // 200 e só restaria mandar um corpo quebrado.
-func WriteJSON(w http.ResponseWriter, status int, v any) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		slog.Error("failed to marshal JSON response", "error", err)
-		WriteError(w, http.StatusInternalServerError, "internal_error", "failed to encode response")
+func WriteJSON(writer http.ResponseWriter, status int, value any) {
+	encoded, failure := json.Marshal(value)
+	if failure != nil {
+		slog.Error("failed to marshal JSON response", "error", failure)
+		WriteError(writer, http.StatusInternalServerError, "internal_error", "failed to encode response")
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
+	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+	writer.WriteHeader(status)
 
-	if _, err := w.Write(raw); err != nil {
+	if _, failure := writer.Write(encoded); failure != nil {
 		// O cliente desligou no meio da escrita. Não há mais nada útil a
 		// fazer: o status já foi enviado, então só registramos no log.
-		slog.Debug("failed to write response body", "error", err)
+		slog.Debug("failed to write response body", "error", failure)
 	}
 }
 
 // WriteError escreve uma resposta de erro no formato padrão ErrorBody.
-func WriteError(w http.ResponseWriter, status int, code, message string) {
-	WriteJSON(w, status, ErrorBody{Code: code, Message: message})
+func WriteError(writer http.ResponseWriter, status int, code, message string) {
+	WriteJSON(writer, status, ErrorBody{Code: code, Message: message})
 }
 
 // ReadJSON decodifica o corpo da requisição em dst.
@@ -58,20 +58,20 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 // desconhecidos são rejeitados (um erro de digitação do cliente falha de
 // forma visível em vez de ser ignorado) e dados após o valor JSON contam
 // como erro.
-func ReadJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+func ReadJSON(writer http.ResponseWriter, request *http.Request, destination any) error {
+	request.Body = http.MaxBytesReader(writer, request.Body, maxRequestBody)
 
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
+	decoder := json.NewDecoder(request.Body)
+	decoder.DisallowUnknownFields()
 
-	if err := dec.Decode(dst); err != nil {
-		return fmt.Errorf("decode request body: %w", err)
+	if failure := decoder.Decode(destination); failure != nil {
+		return fmt.Errorf("decode request body: %w", failure)
 	}
 
 	// Uma requisição bem formada tem exatamente um valor JSON. Qualquer
 	// coisa depois dele significa que o cliente mandou algo que não
 	// entendemos.
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if failure := decoder.Decode(&struct{}{}); !errors.Is(failure, io.EOF) {
 		return errors.New("request body must contain a single JSON value")
 	}
 

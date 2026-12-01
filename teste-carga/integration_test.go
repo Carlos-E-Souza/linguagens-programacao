@@ -15,48 +15,48 @@ import (
 	"time"
 )
 
-func TestRunAgainstServer(t *testing.T) {
+func TestRunAgainstServer(test *testing.T) {
 	server := os.Getenv("LOAD_TEST_SERVER_URL")
 	if server == "" {
-		t.Skip("defina LOAD_TEST_SERVER_URL com o endereço do servidor")
+		test.Skip("defina LOAD_TEST_SERVER_URL com o endereço do servidor")
 	}
-	cfg := runConfig{
-		Prefix:         "cargait",
-		ServerURL:      server,
-		PprofURL:       os.Getenv("LOAD_TEST_PPROF_URL"),
-		Users:          6,
-		DirectPerUser:  1,
-		GroupSizes:     []int{3, 6},
-		Rate:           5,
-		Duration:       2 * time.Second,
-		Ramp:           200 * time.Millisecond,
-		Drain:          2 * time.Second,
-		Receipts:       true,
-		Seed:           1,
-		SampleInterval: 500 * time.Millisecond,
-		OutDir:         t.TempDir(),
+	configuration := runConfig{
+		Prefix:          "cargait",
+		ServerURL:       server,
+		PprofURL:        os.Getenv("LOAD_TEST_PPROF_URL"),
+		Users:           6,
+		DirectPerUser:   1,
+		GroupSizes:      []int{3, 6},
+		Rate:            5,
+		Duration:        2 * time.Second,
+		Ramp:            200 * time.Millisecond,
+		Drain:           2 * time.Second,
+		Receipts:        true,
+		Seed:            1,
+		SampleInterval:  500 * time.Millisecond,
+		OutputDirectory: test.TempDir(),
 	}
 
 	for attempt := 1; attempt <= 2; attempt++ {
-		res, err := run(context.Background(), cfg)
-		if err != nil {
-			t.Fatalf("execução %d: %v", attempt, err)
+		result, failure := run(context.Background(), configuration)
+		if failure != nil {
+			test.Fatalf("execução %d: %v", attempt, failure)
 		}
-		s := res.Summary
-		if s.Sent == 0 || s.MissingAcks != 0 || s.MissingDeliveries != 0 || s.Duplicates != 0 || s.OrderViolations != 0 || len(s.Errors) != 0 || s.Disconnects != 0 {
-			t.Fatalf("execução %d com problemas: %+v", attempt, s)
+		summary := result.Summary
+		if summary.Sent == 0 || summary.MissingAcks != 0 || summary.MissingDeliveries != 0 || summary.Duplicates != 0 || summary.OrderViolations != 0 || len(summary.Errors) != 0 || summary.Disconnects != 0 {
+			test.Fatalf("execução %d com problemas: %+v", attempt, summary)
 		}
 		// A segunda execução precisa reaproveitar usuários e grupos.
-		if attempt == 2 && (res.Config.UsersCreated != 0 || res.Config.GroupsCreated != 0) {
-			t.Fatalf("segunda execução criou %d usuários e %d grupos", res.Config.UsersCreated, res.Config.GroupsCreated)
+		if attempt == 2 && (result.Config.UsersCreated != 0 || result.Config.GroupsCreated != 0) {
+			test.Fatalf("segunda execução criou %d usuários e %d grupos", result.Config.UsersCreated, result.Config.GroupsCreated)
 		}
-		if cfg.PprofURL != "" && (!res.PprofAvailable || len(res.Server) == 0) {
-			t.Fatalf("pprof não coletado: disponível=%v amostras=%d", res.PprofAvailable, len(res.Server))
+		if configuration.PprofURL != "" && (!result.PprofAvailable || len(result.Server) == 0) {
+			test.Fatalf("pprof não coletado: disponível=%v amostras=%d", result.PprofAvailable, len(result.Server))
 		}
-		dir := filepath.Join(cfg.OutDir, res.RunID)
-		for _, f := range []string{"report.json", "report.md"} {
-			if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
-				t.Fatalf("execução %d sem %s: %v", attempt, f, err)
+		directory := filepath.Join(configuration.OutputDirectory, result.RunID)
+		for _, fileName := range []string{"report.json", "report.md"} {
+			if _, failure := os.Stat(filepath.Join(directory, fileName)); failure != nil {
+				test.Fatalf("execução %d sem %s: %v", attempt, fileName, failure)
 			}
 		}
 		time.Sleep(time.Second) // RunID tem resolução de segundo

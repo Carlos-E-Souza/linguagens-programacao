@@ -8,81 +8,81 @@ import (
 
 // Os frames abaixo reproduzem literalmente o formato enviado pelo servidor
 // (back-end/internal/ws). Se o protocolo mudar, este teste deve quebrar.
-func TestDecodeServerFrames(t *testing.T) {
+func TestDecodeServerFrames(test *testing.T) {
 	ack := `{"type":"message.ack","data":{"client_id":"c1","id":7,"conversation_id":3,"sequence":12,"created_at":"2026-11-25T10:00:00Z"}}`
-	var env Envelope
-	if err := json.Unmarshal([]byte(ack), &env); err != nil {
-		t.Fatalf("decodificar envelope: %v", err)
+	var envelope Envelope
+	if failure := json.Unmarshal([]byte(ack), &envelope); failure != nil {
+		test.Fatalf("decodificar envelope: %v", failure)
 	}
-	if env.Type != TypeMessageAck {
-		t.Fatalf("tipo = %q, esperado %q", env.Type, TypeMessageAck)
+	if envelope.Type != TypeMessageAck {
+		test.Fatalf("tipo = %q, esperado %q", envelope.Type, TypeMessageAck)
 	}
-	var a AckPayload
-	if err := json.Unmarshal(env.Data, &a); err != nil {
-		t.Fatalf("decodificar ack: %v", err)
+	var decodedAck AckPayload
+	if failure := json.Unmarshal(envelope.Data, &decodedAck); failure != nil {
+		test.Fatalf("decodificar ack: %v", failure)
 	}
-	if a.ClientID != "c1" || a.ID != 7 || a.ConversationID != 3 || a.Sequence != 12 {
-		t.Fatalf("ack inesperado: %+v", a)
+	if decodedAck.ClientID != "c1" || decodedAck.ID != 7 || decodedAck.ConversationID != 3 || decodedAck.Sequence != 12 {
+		test.Fatalf("ack inesperado: %+v", decodedAck)
 	}
 
-	newMsg := `{"type":"message.new","data":{"id":7,"conversation_id":3,"sequence":12,"sender_id":5,"client_id":"c1","body":"x","created_at":"2026-11-25T10:00:00Z"}}`
-	if err := json.Unmarshal([]byte(newMsg), &env); err != nil {
-		t.Fatalf("decodificar envelope: %v", err)
+	newMessage := `{"type":"message.new","data":{"id":7,"conversation_id":3,"sequence":12,"sender_id":5,"client_id":"c1","body":"x","created_at":"2026-11-25T10:00:00Z"}}`
+	if failure := json.Unmarshal([]byte(newMessage), &envelope); failure != nil {
+		test.Fatalf("decodificar envelope: %v", failure)
 	}
-	if env.Type != TypeMessageNew {
-		t.Fatalf("tipo = %q, esperado %q", env.Type, TypeMessageNew)
+	if envelope.Type != TypeMessageNew {
+		test.Fatalf("tipo = %q, esperado %q", envelope.Type, TypeMessageNew)
 	}
-	var m Message
-	if err := json.Unmarshal(env.Data, &m); err != nil {
-		t.Fatalf("decodificar mensagem: %v", err)
+	var message Message
+	if failure := json.Unmarshal(envelope.Data, &message); failure != nil {
+		test.Fatalf("decodificar mensagem: %v", failure)
 	}
 	want := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
-	if m.SenderID != 5 || m.ClientID != "c1" || m.Sequence != 12 || m.Body != "x" || !m.CreatedAt.Equal(want) {
-		t.Fatalf("mensagem inesperada: %+v", m)
+	if message.SenderID != 5 || message.ClientID != "c1" || message.Sequence != 12 || message.Body != "x" || !message.CreatedAt.Equal(want) {
+		test.Fatalf("mensagem inesperada: %+v", message)
 	}
 
-	errFrame := `{"type":"error","data":{"code":"not_member","message":"x","client_id":"c9"}}`
-	if err := json.Unmarshal([]byte(errFrame), &env); err != nil {
-		t.Fatalf("decodificar envelope: %v", err)
+	errorFrame := `{"type":"error","data":{"code":"not_member","message":"x","client_id":"c9"}}`
+	if failure := json.Unmarshal([]byte(errorFrame), &envelope); failure != nil {
+		test.Fatalf("decodificar envelope: %v", failure)
 	}
-	var e ErrorPayload
-	if err := json.Unmarshal(env.Data, &e); err != nil || e.Code != "not_member" || e.ClientID != "c9" {
-		t.Fatalf("erro inesperado: %+v (%v)", e, err)
+	var errorPayload ErrorPayload
+	if failure := json.Unmarshal(envelope.Data, &errorPayload); failure != nil || errorPayload.Code != "not_member" || errorPayload.ClientID != "c9" {
+		test.Fatalf("erro inesperado: %+v (%v)", errorPayload, failure)
 	}
 
 	status := `{"type":"message.status","data":{"conversation_id":3,"user_id":4,"up_to_sequence":12,"status":"read"}}`
-	if err := json.Unmarshal([]byte(status), &env); err != nil {
-		t.Fatalf("decodificar envelope: %v", err)
+	if failure := json.Unmarshal([]byte(status), &envelope); failure != nil {
+		test.Fatalf("decodificar envelope: %v", failure)
 	}
-	var s StatusPayload
-	if err := json.Unmarshal(env.Data, &s); err != nil || s.Status != "read" || s.UpToSequence != 12 || s.UserID != 4 {
-		t.Fatalf("status inesperado: %+v (%v)", s, err)
+	var decodedStatus StatusPayload
+	if failure := json.Unmarshal(envelope.Data, &decodedStatus); failure != nil || decodedStatus.Status != "read" || decodedStatus.UpToSequence != 12 || decodedStatus.UserID != 4 {
+		test.Fatalf("status inesperado: %+v (%v)", decodedStatus, failure)
 	}
 }
 
-func TestEncodeSend(t *testing.T) {
-	env, err := NewEnvelope(TypeMessageSend, SendPayload{ClientID: "c1", ConversationID: 3, Body: "oi"})
-	if err != nil {
-		t.Fatalf("NewEnvelope: %v", err)
+func TestEncodeSend(test *testing.T) {
+	envelope, failure := NewEnvelope(TypeMessageSend, SendPayload{ClientID: "c1", ConversationID: 3, Body: "oi"})
+	if failure != nil {
+		test.Fatalf("NewEnvelope: %v", failure)
 	}
-	got, err := json.Marshal(env)
-	if err != nil {
-		t.Fatalf("Marshal: %v", err)
+	got, failure := json.Marshal(envelope)
+	if failure != nil {
+		test.Fatalf("Marshal: %v", failure)
 	}
 	want := `{"type":"message.send","data":{"client_id":"c1","conversation_id":3,"body":"oi"}}`
 	if string(got) != want {
-		t.Fatalf("frame = %s\nesperado %s", got, want)
+		test.Fatalf("frame = %s\nesperado %s", got, want)
 	}
 }
 
-func TestEncodeReceipt(t *testing.T) {
-	env, err := NewEnvelope(TypeMessageRead, ReceiptPayload{ConversationID: 3, UpToSequence: 12})
-	if err != nil {
-		t.Fatalf("NewEnvelope: %v", err)
+func TestEncodeReceipt(test *testing.T) {
+	envelope, failure := NewEnvelope(TypeMessageRead, ReceiptPayload{ConversationID: 3, UpToSequence: 12})
+	if failure != nil {
+		test.Fatalf("NewEnvelope: %v", failure)
 	}
-	got, _ := json.Marshal(env)
+	got, _ := json.Marshal(envelope)
 	want := `{"type":"message.read","data":{"conversation_id":3,"up_to_sequence":12}}`
 	if string(got) != want {
-		t.Fatalf("frame = %s\nesperado %s", got, want)
+		test.Fatalf("frame = %s\nesperado %s", got, want)
 	}
 }

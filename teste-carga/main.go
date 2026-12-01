@@ -38,298 +38,298 @@ const password = "carga-senha-123"
 const setupParallelism = 10
 
 type runConfig struct {
-	Prefix         string
-	ServerURL      string
-	PprofURL       string
-	Users          int
-	DirectPerUser  int
-	GroupSizes     []int
-	Rate           float64
-	Duration       time.Duration
-	Ramp           time.Duration
-	Drain          time.Duration
-	Receipts       bool
-	Seed           int64
-	SampleInterval time.Duration
-	OutDir         string
+	Prefix          string
+	ServerURL       string
+	PprofURL        string
+	Users           int
+	DirectPerUser   int
+	GroupSizes      []int
+	Rate            float64
+	Duration        time.Duration
+	Ramp            time.Duration
+	Drain           time.Duration
+	Receipts        bool
+	Seed            int64
+	SampleInterval  time.Duration
+	OutputDirectory string
 }
 
 func main() {
 	log.SetFlags(log.Ltime)
 	log.SetPrefix("teste-carga: ")
 
-	var cfg runConfig
+	var configuration runConfig
 	var groupSizes string
-	flag.StringVar(&cfg.Prefix, "prefix", "carga", "prefixo dos usuários e grupos fixos")
-	flag.StringVar(&cfg.ServerURL, "server", "http://localhost:8080", "URL HTTP do servidor")
-	flag.StringVar(&cfg.PprofURL, "pprof", "http://localhost:6060", "URL do pprof do servidor (vazio desativa)")
-	flag.IntVar(&cfg.Users, "users", 100, "usuários simultâneos")
-	flag.IntVar(&cfg.DirectPerUser, "direct-per-user", 3, "conversas diretas iniciadas por usuário")
+	flag.StringVar(&configuration.Prefix, "prefix", "carga", "prefixo dos usuários e grupos fixos")
+	flag.StringVar(&configuration.ServerURL, "server", "http://localhost:8080", "URL HTTP do servidor")
+	flag.StringVar(&configuration.PprofURL, "pprof", "http://localhost:6060", "URL do pprof do servidor (vazio desativa)")
+	flag.IntVar(&configuration.Users, "users", 100, "usuários simultâneos")
+	flag.IntVar(&configuration.DirectPerUser, "direct-per-user", 3, "conversas diretas iniciadas por usuário")
 	flag.StringVar(&groupSizes, "group-sizes", "5,5,10,10,20,50", "tamanhos dos grupos, separados por vírgula")
-	flag.Float64Var(&cfg.Rate, "rate", 1, "mensagens por segundo por usuário")
-	flag.DurationVar(&cfg.Duration, "duration", 60*time.Second, "duração da fase de carga")
-	flag.DurationVar(&cfg.Ramp, "ramp", 10*time.Second, "tempo para conectar todos os usuários")
-	flag.DurationVar(&cfg.Drain, "drain", 5*time.Second, "espera por ACKs e entregas após parar de enviar")
-	flag.BoolVar(&cfg.Receipts, "receipts", true, "destinatários enviam message.delivered e message.read")
-	flag.Int64Var(&cfg.Seed, "seed", 1, "semente dos grupos e da escolha de conversas")
-	flag.DurationVar(&cfg.SampleInterval, "sample", time.Second, "intervalo de amostragem do pprof")
-	flag.StringVar(&cfg.OutDir, "out", "results", "pasta dos relatórios")
+	flag.Float64Var(&configuration.Rate, "rate", 1, "mensagens por segundo por usuário")
+	flag.DurationVar(&configuration.Duration, "duration", 60*time.Second, "duração da fase de carga")
+	flag.DurationVar(&configuration.Ramp, "ramp", 10*time.Second, "tempo para conectar todos os usuários")
+	flag.DurationVar(&configuration.Drain, "drain", 5*time.Second, "espera por ACKs e entregas após parar de enviar")
+	flag.BoolVar(&configuration.Receipts, "receipts", true, "destinatários enviam message.delivered e message.read")
+	flag.Int64Var(&configuration.Seed, "seed", 1, "semente dos grupos e da escolha de conversas")
+	flag.DurationVar(&configuration.SampleInterval, "sample", time.Second, "intervalo de amostragem do pprof")
+	flag.StringVar(&configuration.OutputDirectory, "out", "results", "pasta dos relatórios")
 	flag.Parse()
 
-	sizes, err := parseSizes(groupSizes)
-	if err != nil {
-		log.Fatalf("-group-sizes: %v", err)
+	sizes, failure := parseSizes(groupSizes)
+	if failure != nil {
+		log.Fatalf("-group-sizes: %v", failure)
 	}
-	cfg.GroupSizes = sizes
+	configuration.GroupSizes = sizes
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	requestContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if _, err := run(ctx, cfg); err != nil {
-		log.Fatalf("teste de carga falhou: %v", err)
+	if _, failure := run(requestContext, configuration); failure != nil {
+		log.Fatalf("teste de carga falhou: %v", failure)
 	}
 }
 
-func parseSizes(s string) ([]int, error) {
-	if strings.TrimSpace(s) == "" {
+func parseSizes(sizesText string) ([]int, error) {
+	if strings.TrimSpace(sizesText) == "" {
 		return nil, nil
 	}
 	var sizes []int
-	for _, part := range strings.Split(s, ",") {
-		n, err := strconv.Atoi(strings.TrimSpace(part))
-		if err != nil {
-			return nil, err
+	for _, part := range strings.Split(sizesText, ",") {
+		count, failure := strconv.Atoi(strings.TrimSpace(part))
+		if failure != nil {
+			return nil, failure
 		}
-		sizes = append(sizes, n)
+		sizes = append(sizes, count)
 	}
 	return sizes, nil
 }
 
 // run executa todas as fases e devolve o resultado gravado em disco.
-func run(ctx context.Context, cfg runConfig) (report.Result, error) {
-	if cfg.Rate <= 0 || cfg.Duration <= 0 {
+func run(requestContext context.Context, configuration runConfig) (report.Result, error) {
+	if configuration.Rate <= 0 || configuration.Duration <= 0 {
 		return report.Result{}, errors.New("rate e duration precisam ser positivos")
 	}
 	startedAt := time.Now()
 	runID := startedAt.Format("20060102-150405")
-	outDir := filepath.Join(cfg.OutDir, runID)
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return report.Result{}, err
+	outputDirectory := filepath.Join(configuration.OutputDirectory, runID)
+	if failure := os.MkdirAll(outputDirectory, 0o755); failure != nil {
+		return report.Result{}, failure
 	}
 
-	plan, err := scenario.Build(scenario.Config{
-		Prefix: cfg.Prefix, Users: cfg.Users, DirectPerUser: cfg.DirectPerUser,
-		GroupSizes: cfg.GroupSizes, Seed: cfg.Seed,
+	plan, failure := scenario.Build(scenario.Config{
+		Prefix: configuration.Prefix, Users: configuration.Users, DirectPerUser: configuration.DirectPerUser,
+		GroupSizes: configuration.GroupSizes, Seed: configuration.Seed,
 	})
-	if err != nil {
-		return report.Result{}, err
+	if failure != nil {
+		return report.Result{}, failure
 	}
-	rest := &client.REST{BaseURL: cfg.ServerURL, HTTP: &http.Client{Timeout: 30 * time.Second}}
-	wsURL, err := client.WSURL(cfg.ServerURL)
-	if err != nil {
-		return report.Result{}, err
-	}
-
-	log.Printf("preparando %d usuários e %d conversas em %s", cfg.Users, len(plan.Conversations), cfg.ServerURL)
-	users, usersCreated, err := setupUsers(ctx, rest, plan)
-	if err != nil {
-		return report.Result{}, err
-	}
-	groupsCreated, err := setupConversations(ctx, rest, plan, users)
-	if err != nil {
-		return report.Result{}, err
+	rest := &client.REST{BaseURL: configuration.ServerURL, HTTP: &http.Client{Timeout: 30 * time.Second}}
+	wsURL, failure := client.WSURL(configuration.ServerURL)
+	if failure != nil {
+		return report.Result{}, failure
 	}
 
-	res := report.Result{
+	log.Printf("preparando %d usuários e %d conversas em %s", configuration.Users, len(plan.Conversations), configuration.ServerURL)
+	users, usersCreated, failure := setupUsers(requestContext, rest, plan)
+	if failure != nil {
+		return report.Result{}, failure
+	}
+	groupsCreated, failure := setupConversations(requestContext, rest, plan, users)
+	if failure != nil {
+		return report.Result{}, failure
+	}
+
+	result := report.Result{
 		RunID:     runID,
 		StartedAt: startedAt,
 		Config: report.Config{
-			Prefix: cfg.Prefix, UsersCreated: usersCreated, GroupsCreated: groupsCreated,
-			ServerURL: cfg.ServerURL, Users: cfg.Users, DirectConversations: cfg.Users * cfg.DirectPerUser,
-			Groups: len(cfg.GroupSizes), GroupSizes: cfg.GroupSizes, Rate: cfg.Rate,
-			Duration: cfg.Duration, Ramp: cfg.Ramp, Drain: cfg.Drain, Receipts: cfg.Receipts, Seed: cfg.Seed,
+			Prefix: configuration.Prefix, UsersCreated: usersCreated, GroupsCreated: groupsCreated,
+			ServerURL: configuration.ServerURL, Users: configuration.Users, DirectConversations: configuration.Users * configuration.DirectPerUser,
+			Groups: len(configuration.GroupSizes), GroupSizes: configuration.GroupSizes, Rate: configuration.Rate,
+			Duration: configuration.Duration, Ramp: configuration.Ramp, Drain: configuration.Drain, Receipts: configuration.Receipts, Seed: configuration.Seed,
 		},
 	}
 
 	// A linha do tempo começa quando a carga começa, depois da rampa.
-	loadStart := time.Now().Add(cfg.Ramp)
-	rec := metrics.NewRecorder(loadStart)
+	loadStart := time.Now().Add(configuration.Ramp)
+	recorder := metrics.NewRecorder(loadStart)
 
-	log.Printf("conectando %d usuários em %s", len(users), cfg.Ramp)
-	connected := connectUsers(ctx, users, wsURL, rec, cfg)
+	log.Printf("conectando %d usuários em %s", len(users), configuration.Ramp)
+	connected := connectUsers(requestContext, users, wsURL, recorder, configuration)
 	defer closeUsers(users)
 
-	sampler := &profiler.Sampler{BaseURL: cfg.PprofURL, Interval: cfg.SampleInterval}
-	res.PprofAvailable = cfg.PprofURL != "" && sampler.Available(ctx)
-	samplerCtx, stopSampler := context.WithCancel(context.Background())
+	sampler := &profiler.Sampler{BaseURL: configuration.PprofURL, Interval: configuration.SampleInterval}
+	result.PprofAvailable = configuration.PprofURL != "" && sampler.Available(requestContext)
+	samplerContext, stopSampler := context.WithCancel(context.Background())
 	samplesCh := make(chan []profiler.Sample, 1)
 	cpuDone := make(chan bool, 1)
-	if res.PprofAvailable {
-		go func() { samplesCh <- sampler.Run(samplerCtx, loadStart) }()
+	if result.PprofAvailable {
+		go func() { samplesCh <- sampler.Run(samplerContext, loadStart) }()
 		go func() {
-			err := sampler.CaptureCPU(ctx, int(cfg.Duration.Round(time.Second)/time.Second), filepath.Join(outDir, "cpu.pprof"))
-			cpuDone <- err == nil
+			failure := sampler.CaptureCPU(requestContext, int(configuration.Duration.Round(time.Second)/time.Second), filepath.Join(outputDirectory, "cpu.pprof"))
+			cpuDone <- failure == nil
 		}()
 	} else {
 		samplesCh <- nil
 		cpuDone <- false
-		log.Printf("pprof indisponível em %q; seguindo sem métricas do servidor", cfg.PprofURL)
+		log.Printf("pprof indisponível em %q; seguindo sem métricas do servidor", configuration.PprofURL)
 	}
 
-	log.Printf("carga: %.2f msg/s por usuário durante %s", cfg.Rate, cfg.Duration)
-	generateLoad(ctx, connected, rec, cfg)
-	res.Interrupted = ctx.Err() != nil
+	log.Printf("carga: %.2f msg/s por usuário durante %s", configuration.Rate, configuration.Duration)
+	generateLoad(requestContext, connected, recorder, configuration)
+	result.Interrupted = requestContext.Err() != nil
 
-	if ctx.Err() == nil {
-		log.Printf("drenando por %s", cfg.Drain)
+	if requestContext.Err() == nil {
+		log.Printf("drenando por %s", configuration.Drain)
 		select {
-		case <-ctx.Done():
-		case <-time.After(cfg.Drain):
+		case <-requestContext.Done():
+		case <-time.After(configuration.Drain):
 		}
 	}
 
-	if res.PprofAvailable {
+	if result.PprofAvailable {
 		if <-cpuDone {
-			res.ProfileFiles = append(res.ProfileFiles, "cpu.pprof")
+			result.ProfileFiles = append(result.ProfileFiles, "cpu.pprof")
 		}
-		heapCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if sampler.CaptureHeap(heapCtx, filepath.Join(outDir, "heap.pprof")) == nil {
-			res.ProfileFiles = append(res.ProfileFiles, "heap.pprof")
+		heapContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if sampler.CaptureHeap(heapContext, filepath.Join(outputDirectory, "heap.pprof")) == nil {
+			result.ProfileFiles = append(result.ProfileFiles, "heap.pprof")
 		}
 		cancel()
 	}
 	stopSampler()
-	res.Server = <-samplesCh
+	result.Server = <-samplesCh
 
 	closeUsers(users)
-	res.Summary = rec.Finalize()
-	if err := report.Write(outDir, res); err != nil {
-		return res, err
+	result.Summary = recorder.Finalize()
+	if failure := report.Write(outputDirectory, result); failure != nil {
+		return result, failure
 	}
 
-	s := res.Summary
-	delivery := s.DeliveryGroup
-	if s.DeliveryDirect.P95 > delivery.P95 {
-		delivery = s.DeliveryDirect
+	summary := result.Summary
+	delivery := summary.DeliveryGroup
+	if summary.DeliveryDirect.P95 > delivery.P95 {
+		delivery = summary.DeliveryDirect
 	}
-	log.Printf("relatório em %s", filepath.Join(outDir, "report.md"))
+	log.Printf("relatório em %s", filepath.Join(outputDirectory, "report.md"))
 	log.Printf("enviadas %d · ACK %d · entregas %d/%d · p95 de entrega (pior tipo) %.1f ms",
-		s.Sent, s.Acked, s.Delivered, s.ExpectedDeliveries, float64(delivery.P95)/float64(time.Millisecond))
-	return res, nil
+		summary.Sent, summary.Acked, summary.Delivered, summary.ExpectedDeliveries, float64(delivery.P95)/float64(time.Millisecond))
+	return result, nil
 }
 
 // forEach roda fn para 0..n-1 com no máximo setupParallelism ao mesmo tempo
 // e devolve o primeiro erro.
-func forEach(ctx context.Context, n int, fn func(i int) error) error {
-	sem := make(chan struct{}, setupParallelism)
-	var wg sync.WaitGroup
+func forEach(requestContext context.Context, count int, task func(index int) error) error {
+	slots := make(chan struct{}, setupParallelism)
+	var waitGroup sync.WaitGroup
 	var once sync.Once
 	var first error
-	for i := 0; i < n; i++ {
-		if ctx.Err() != nil {
+	for index := 0; index < count; index++ {
+		if requestContext.Err() != nil {
 			break
 		}
-		sem <- struct{}{}
-		wg.Add(1)
-		go func(i int) {
-			defer func() { <-sem; wg.Done() }()
-			if err := fn(i); err != nil {
-				once.Do(func() { first = err })
+		slots <- struct{}{}
+		waitGroup.Add(1)
+		go func(index int) {
+			defer func() { <-slots; waitGroup.Done() }()
+			if failure := task(index); failure != nil {
+				once.Do(func() { first = failure })
 			}
-		}(i)
+		}(index)
 	}
-	wg.Wait()
+	waitGroup.Wait()
 	if first != nil {
 		return first
 	}
-	return ctx.Err()
+	return requestContext.Err()
 }
 
-func setupUsers(ctx context.Context, rest *client.REST, plan scenario.Plan) ([]*client.User, int, error) {
+func setupUsers(requestContext context.Context, rest *client.REST, plan scenario.Plan) ([]*client.User, int, error) {
 	users := make([]*client.User, len(plan.Usernames))
 	var created atomic.Int64
-	err := forEach(ctx, len(users), func(i int) error {
-		isNew, err := rest.EnsureUser(ctx, plan.Usernames[i], password)
-		if err != nil {
-			return err
+	failure := forEach(requestContext, len(users), func(index int) error {
+		isNew, failure := rest.EnsureUser(requestContext, plan.Usernames[index], password)
+		if failure != nil {
+			return failure
 		}
 		if isNew {
 			created.Add(1)
 		}
-		token, id, err := rest.Login(ctx, plan.Usernames[i], password)
-		if err != nil {
-			return err
+		token, userID, failure := rest.Login(requestContext, plan.Usernames[index], password)
+		if failure != nil {
+			return failure
 		}
-		users[i] = &client.User{ID: id, Token: token}
+		users[index] = &client.User{ID: userID, Token: token}
 		return nil
 	})
-	return users, int(created.Load()), err
+	return users, int(created.Load()), failure
 }
 
 // setupConversations garante cada conversa do plano no servidor e preenche
 // User.Conversations. O criador é o primeiro membro.
-func setupConversations(ctx context.Context, rest *client.REST, plan scenario.Plan, users []*client.User) (int, error) {
-	ids := make([]int64, len(plan.Conversations))
-	others := func(c scenario.Conversation, except int) []int64 {
-		var out []int64
-		for _, m := range c.Members {
-			if m != except {
-				out = append(out, users[m].ID)
+func setupConversations(requestContext context.Context, rest *client.REST, plan scenario.Plan, users []*client.User) (int, error) {
+	conversationIDs := make([]int64, len(plan.Conversations))
+	others := func(conversation scenario.Conversation, except int) []int64 {
+		var result []int64
+		for _, memberIndex := range conversation.Members {
+			if memberIndex != except {
+				result = append(result, users[memberIndex].ID)
 			}
 		}
-		return out
+		return result
 	}
 
 	var directs, groups []int
-	for i, c := range plan.Conversations {
-		if c.Kind == scenario.KindDirect {
-			directs = append(directs, i)
+	for index, conversation := range plan.Conversations {
+		if conversation.Kind == scenario.KindDirect {
+			directs = append(directs, index)
 		} else {
-			groups = append(groups, i)
+			groups = append(groups, index)
 		}
 	}
 
-	err := forEach(ctx, len(directs), func(k int) error {
-		i := directs[k]
-		c := plan.Conversations[i]
-		id, err := rest.CreateConversation(ctx, users[c.Members[0]].Token, scenario.KindDirect, "", others(c, c.Members[0]))
-		ids[i] = id
-		return err
+	failure := forEach(requestContext, len(directs), func(directIndex int) error {
+		index := directs[directIndex]
+		conversation := plan.Conversations[index]
+		conversationID, failure := rest.CreateConversation(requestContext, users[conversation.Members[0]].Token, scenario.KindDirect, "", others(conversation, conversation.Members[0]))
+		conversationIDs[index] = conversationID
+		return failure
 	})
-	if err != nil {
-		return 0, err
+	if failure != nil {
+		return 0, failure
 	}
 
 	created := 0
 	listed := map[int][]client.RemoteConversation{}
-	for _, i := range groups {
-		c := plan.Conversations[i]
-		creator := c.Members[0]
-		if _, ok := listed[creator]; !ok {
-			list, err := rest.ListConversations(ctx, users[creator].Token)
-			if err != nil {
-				return 0, err
+	for _, index := range groups {
+		conversation := plan.Conversations[index]
+		creator := conversation.Members[0]
+		if _, found := listed[creator]; !found {
+			list, failure := rest.ListConversations(requestContext, users[creator].Token)
+			if failure != nil {
+				return 0, failure
 			}
 			listed[creator] = list
 		}
-		memberIDs := append([]int64{users[creator].ID}, others(c, creator)...)
-		id, found, err := client.EnsureGroup(listed[creator], c.Name, memberIDs)
-		if err != nil {
-			return 0, err
+		memberIDs := append([]int64{users[creator].ID}, others(conversation, creator)...)
+		conversationID, found, failure := client.EnsureGroup(listed[creator], conversation.Name, memberIDs)
+		if failure != nil {
+			return 0, failure
 		}
 		if !found {
-			if id, err = rest.CreateConversation(ctx, users[creator].Token, scenario.KindGroup, c.Name, others(c, creator)); err != nil {
-				return 0, err
+			if conversationID, failure = rest.CreateConversation(requestContext, users[creator].Token, scenario.KindGroup, conversation.Name, others(conversation, creator)); failure != nil {
+				return 0, failure
 			}
 			created++
 		}
-		ids[i] = id
+		conversationIDs[index] = conversationID
 	}
 
-	for u, convs := range plan.ByUser {
-		for _, i := range convs {
-			c := plan.Conversations[i]
-			users[u].Conversations = append(users[u].Conversations, client.UserConversation{
-				ID: ids[i], Kind: c.Kind, Recipients: others(c, u),
+	for userIndex, conversations := range plan.ByUser {
+		for _, index := range conversations {
+			conversation := plan.Conversations[index]
+			users[userIndex].Conversations = append(users[userIndex].Conversations, client.UserConversation{
+				ID: conversationIDs[index], Kind: conversation.Kind, Recipients: others(conversation, userIndex),
 			})
 		}
 	}
@@ -338,82 +338,82 @@ func setupConversations(ctx context.Context, rest *client.REST, plan scenario.Pl
 
 // connectUsers conecta os usuários espalhados ao longo da rampa e devolve os
 // que conectaram. Falhas viram o erro "connect_failed" no relatório.
-func connectUsers(ctx context.Context, users []*client.User, wsURL string, rec *metrics.Recorder, cfg runConfig) []*client.User {
+func connectUsers(requestContext context.Context, users []*client.User, wsURL string, recorder *metrics.Recorder, configuration runConfig) []*client.User {
 	start := time.Now()
-	var mu sync.Mutex
-	var wg sync.WaitGroup
+	var mutex sync.Mutex
+	var waitGroup sync.WaitGroup
 	var connected []*client.User
-	for i, u := range users {
-		at := start.Add(time.Duration(i) * cfg.Ramp / time.Duration(len(users)))
+	for index, user := range users {
+		timestamp := start.Add(time.Duration(index) * configuration.Ramp / time.Duration(len(users)))
 		select {
-		case <-ctx.Done():
-			wg.Wait()
+		case <-requestContext.Done():
+			waitGroup.Wait()
 			return connected
-		case <-time.After(time.Until(at)):
+		case <-time.After(time.Until(timestamp)):
 		}
-		wg.Add(1)
-		go func(u *client.User) {
-			defer wg.Done()
-			dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		waitGroup.Add(1)
+		go func(user *client.User) {
+			defer waitGroup.Done()
+			dialContext, cancel := context.WithTimeout(requestContext, 10*time.Second)
 			defer cancel()
-			if err := u.Connect(dialCtx, wsURL, rec, cfg.Receipts); err != nil {
-				log.Printf("conectar usuário %d: %v", u.ID, err)
-				rec.Error("connect_failed")
+			if failure := user.Connect(dialContext, wsURL, recorder, configuration.Receipts); failure != nil {
+				log.Printf("conectar usuário %d: %v", user.ID, failure)
+				recorder.Error("connect_failed")
 				return
 			}
-			mu.Lock()
-			connected = append(connected, u)
-			mu.Unlock()
-		}(u)
+			mutex.Lock()
+			connected = append(connected, user)
+			mutex.Unlock()
+		}(user)
 	}
-	wg.Wait()
+	waitGroup.Wait()
 	return connected
 }
 
-// generateLoad faz cada usuário enviar cfg.Rate mensagens por segundo, em
-// conversas sorteadas, durante cfg.Duration.
-func generateLoad(ctx context.Context, users []*client.User, rec *metrics.Recorder, cfg runConfig) {
-	loadCtx, cancel := context.WithTimeout(ctx, cfg.Duration)
+// generateLoad faz cada usuário enviar configuration.Rate mensagens por segundo, em
+// conversas sorteadas, durante configuration.Duration.
+func generateLoad(requestContext context.Context, users []*client.User, recorder *metrics.Recorder, configuration runConfig) {
+	loadContext, cancel := context.WithTimeout(requestContext, configuration.Duration)
 	defer cancel()
-	interval := time.Duration(float64(time.Second) / cfg.Rate)
-	var wg sync.WaitGroup
-	for _, u := range users {
-		if len(u.Conversations) == 0 {
+	interval := time.Duration(float64(time.Second) / configuration.Rate)
+	var waitGroup sync.WaitGroup
+	for _, user := range users {
+		if len(user.Conversations) == 0 {
 			continue
 		}
-		wg.Add(1)
-		go func(u *client.User) {
-			defer wg.Done()
-			rng := rand.New(rand.NewSource(cfg.Seed + u.ID))
+		waitGroup.Add(1)
+		go func(user *client.User) {
+			defer waitGroup.Done()
+			random := rand.New(rand.NewSource(configuration.Seed + user.ID))
 			// Fase inicial aleatória para os envios não saírem todos juntos.
 			select {
-			case <-loadCtx.Done():
+			case <-loadContext.Done():
 				return
-			case <-time.After(time.Duration(rng.Int63n(int64(interval)))):
+			case <-time.After(time.Duration(random.Int63n(int64(interval)))):
 			}
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
-			for loadCtx.Err() == nil {
-				conv := u.Conversations[rng.Intn(len(u.Conversations))]
-				if err := u.Send(loadCtx, conv, rec); err != nil && loadCtx.Err() == nil {
-					rec.Error("send_failed")
+			for loadContext.Err() == nil {
+				conversation := user.Conversations[random.Intn(len(user.Conversations))]
+				if failure := user.Send(loadContext, conversation, recorder); failure != nil && loadContext.Err() == nil {
+					recorder.Error("send_failed")
 				}
 				select {
-				case <-loadCtx.Done():
+				case <-loadContext.Done():
 					return
 				case <-ticker.C:
 				}
 			}
-		}(u)
+		}(user)
 	}
-	wg.Wait()
+	waitGroup.Wait()
 }
 
 func closeUsers(users []*client.User) {
-	var wg sync.WaitGroup
-	for _, u := range users {
-		wg.Add(1)
-		go func(u *client.User) { defer wg.Done(); u.Close() }(u)
+	var waitGroup sync.WaitGroup
+	for _, user := range users {
+		waitGroup.Add(1)
+		go func(user *client.User) { defer waitGroup.Done(); user.Close() }(user)
 	}
-	wg.Wait()
+	waitGroup.Wait()
 }

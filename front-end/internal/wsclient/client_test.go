@@ -21,243 +21,243 @@ var fastOptions = Options{
 }
 
 // fakeServer é um servidor WebSocket de teste. handle recebe cada conexão aceita e o número dela (1, 2, ...).
-func fakeServer(t *testing.T, handle func(n int64, conn *websocket.Conn, r *http.Request)) *httptest.Server {
-	t.Helper()
+func fakeServer(test *testing.T, handle func(affectedRows int64, connection *websocket.Conn, request *http.Request)) *httptest.Server {
+	test.Helper()
 	var count atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer valido" {
-			http.Error(w, "token inválido", http.StatusUnauthorized)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Header.Get("Authorization") != "Bearer valido" {
+			http.Error(writer, "token inválido", http.StatusUnauthorized)
 			return
 		}
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
+		connection, failure := websocket.Accept(writer, request, nil)
+		if failure != nil {
 			return
 		}
-		handle(count.Add(1), conn, r)
+		handle(count.Add(1), connection, request)
 	}))
-	t.Cleanup(srv.Close)
-	return srv
+	test.Cleanup(server.Close)
+	return server
 }
 
-func wsURL(t *testing.T, srv *httptest.Server) string {
-	t.Helper()
-	u, err := URLFromServer(srv.URL)
-	if err != nil {
-		t.Fatal(err)
+func wsURL(test *testing.T, server *httptest.Server) string {
+	test.Helper()
+	username, failure := URLFromServer(server.URL)
+	if failure != nil {
+		test.Fatal(failure)
 	}
-	return u
+	return username
 }
 
 // waitState espera o estado chegar pelo canal de estados.
-func waitState(t *testing.T, states <-chan string, want string) {
-	t.Helper()
+func waitState(test *testing.T, states <-chan string, want string) {
+	test.Helper()
 	timeout := time.After(3 * time.Second)
 	for {
 		select {
-		case s := <-states:
-			if s == want {
+		case value := <-states:
+			if value == want {
 				return
 			}
 		case <-timeout:
-			t.Fatalf("estado %q não chegou", want)
+			test.Fatalf("estado %q não chegou", want)
 		}
 	}
 }
 
-func newTestClient(srvURL, token string) (*Client, chan string) {
+func newTestClient(serverURL, token string) (*Client, chan string) {
 	states := make(chan string, 32)
-	c := New(srvURL, func() string { return token }, fastOptions)
-	c.OnState = func(s string) { states <- s }
-	return c, states
+	client := New(serverURL, func() string { return token }, fastOptions)
+	client.OnState = func(value string) { states <- value }
+	return client, states
 }
 
-func TestURLFromServer(t *testing.T) {
+func TestURLFromServer(test *testing.T) {
 	cases := map[string]string{
 		"http://localhost:8080":     "ws://localhost:8080/ws",
 		"https://chat.exemplo.com/": "wss://chat.exemplo.com/ws",
 		"https://exemplo.com/base":  "wss://exemplo.com/base/ws",
 	}
-	for in, want := range cases {
-		if got, err := URLFromServer(in); err != nil || got != want {
-			t.Errorf("URLFromServer(%q) = %q, %v; esperava %q", in, got, err, want)
+	for input, want := range cases {
+		if got, failure := URLFromServer(input); failure != nil || got != want {
+			test.Errorf("URLFromServer(%q) = %q, %v; esperava %q", input, got, failure, want)
 		}
 	}
-	if _, err := URLFromServer("ftp://x"); err == nil {
-		t.Error("esquema ftp deveria falhar")
+	if _, failure := URLFromServer("ftp://x"); failure == nil {
+		test.Error("esquema ftp deveria falhar")
 	}
 }
 
-func TestSendAndReceive(t *testing.T) {
-	srv := fakeServer(t, func(_ int64, conn *websocket.Conn, r *http.Request) {
+func TestSendAndReceive(test *testing.T) {
+	server := fakeServer(test, func(_ int64, connection *websocket.Conn, request *http.Request) {
 		// Eco: devolve cada frame recebido.
 		for {
-			typ, data, err := conn.Read(r.Context())
-			if err != nil {
+			messageType, data, failure := connection.Read(request.Context())
+			if failure != nil {
 				return
 			}
-			conn.Write(r.Context(), typ, data)
+			connection.Write(request.Context(), messageType, data)
 		}
 	})
-	c, states := newTestClient(wsURL(t, srv), "valido")
-	if err := c.Send(Envelope{Type: "sync"}); !errors.Is(err, ErrNotConnected) {
-		t.Fatalf("Send sem conexão = %v", err)
+	client, states := newTestClient(wsURL(test, server), "valido")
+	if failure := client.Send(Envelope{Type: "sync"}); !errors.Is(failure, ErrNotConnected) {
+		test.Fatalf("Send sem conexão = %v", failure)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	requestContext, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- c.Run(ctx) }()
-	waitState(t, states, StateConnected)
+	go func() { done <- client.Run(requestContext) }()
+	waitState(test, states, StateConnected)
 
-	env, _ := NewEnvelope("message.read", map[string]any{"conversation_id": 1, "up_to_sequence": 3})
-	if err := c.Send(env); err != nil {
-		t.Fatal(err)
+	envelope, _ := NewEnvelope("message.read", map[string]any{"conversation_id": 1, "up_to_sequence": 3})
+	if failure := client.Send(envelope); failure != nil {
+		test.Fatal(failure)
 	}
 	select {
-	case got := <-c.Received():
+	case got := <-client.Received():
 		if got.Type != "message.read" || string(got.Data) != `{"conversation_id":1,"up_to_sequence":3}` {
-			t.Errorf("recebido = %s %s", got.Type, got.Data)
+			test.Errorf("recebido = %s %s", got.Type, got.Data)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("eco não chegou")
+		test.Fatal("eco não chegou")
 	}
 
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Errorf("Run = %v", err)
+	if failure := <-done; !errors.Is(failure, context.Canceled) {
+		test.Errorf("Run = %v", failure)
 	}
-	if c.State() != StateDisconnected {
-		t.Errorf("estado final = %s", c.State())
+	if client.State() != StateDisconnected {
+		test.Errorf("estado final = %s", client.State())
 	}
 }
 
-func TestReconnectsAfterDrop(t *testing.T) {
-	srv := fakeServer(t, func(n int64, conn *websocket.Conn, r *http.Request) {
-		if n == 1 {
-			conn.CloseNow() // derruba a primeira conexão
+func TestReconnectsAfterDrop(test *testing.T) {
+	server := fakeServer(test, func(affectedRows int64, connection *websocket.Conn, request *http.Request) {
+		if affectedRows == 1 {
+			connection.CloseNow() // derruba a primeira conexão
 			return
 		}
-		conn.Read(r.Context()) // mantém as seguintes abertas
+		connection.Read(request.Context()) // mantém as seguintes abertas
 	})
-	c, states := newTestClient(wsURL(t, srv), "valido")
+	client, states := newTestClient(wsURL(test, server), "valido")
 	var connects atomic.Int64
-	c.OnConnected = func() { connects.Add(1) }
+	client.OnConnected = func() { connects.Add(1) }
 
-	ctx, cancel := context.WithCancel(context.Background())
+	requestContext, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go c.Run(ctx)
+	go client.Run(requestContext)
 
-	waitState(t, states, StateConnected)
-	waitState(t, states, StateConnecting)
-	waitState(t, states, StateConnected)
+	waitState(test, states, StateConnected)
+	waitState(test, states, StateConnecting)
+	waitState(test, states, StateConnected)
 	if got := connects.Load(); got != 2 {
-		t.Errorf("OnConnected chamado %d vezes, esperava 2", got)
+		test.Errorf("OnConnected chamado %d vezes, esperava 2", got)
 	}
 }
 
-func TestRetriesWhileServerIsDown(t *testing.T) {
-	var up atomic.Bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !up.Load() {
-			http.Error(w, "fora do ar", http.StatusServiceUnavailable)
+func TestRetriesWhileServerIsDown(test *testing.T) {
+	var serverReady atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if !serverReady.Load() {
+			http.Error(writer, "fora do ar", http.StatusServiceUnavailable)
 			return
 		}
-		conn, err := websocket.Accept(w, r, nil)
-		if err == nil {
-			conn.Read(r.Context())
+		connection, failure := websocket.Accept(writer, request, nil)
+		if failure == nil {
+			connection.Read(request.Context())
 		}
 	}))
-	defer srv.Close()
-	c, states := newTestClient(wsURL(t, srv), "valido")
+	defer server.Close()
+	client, states := newTestClient(wsURL(test, server), "valido")
 
-	ctx, cancel := context.WithCancel(context.Background())
+	requestContext, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go c.Run(ctx)
+	go client.Run(requestContext)
 
-	waitState(t, states, StateDisconnected)
-	up.Store(true)
-	waitState(t, states, StateConnected)
+	waitState(test, states, StateDisconnected)
+	serverReady.Store(true)
+	waitState(test, states, StateConnected)
 }
 
-func TestStopsOnUnauthorized(t *testing.T) {
-	srv := fakeServer(t, func(int64, *websocket.Conn, *http.Request) {})
-	c, _ := newTestClient(wsURL(t, srv), "expirado")
+func TestStopsOnUnauthorized(test *testing.T) {
+	server := fakeServer(test, func(int64, *websocket.Conn, *http.Request) {})
+	client, _ := newTestClient(wsURL(test, server), "expirado")
 
 	done := make(chan error, 1)
-	go func() { done <- c.Run(context.Background()) }()
+	go func() { done <- client.Run(context.Background()) }()
 	select {
-	case err := <-done:
-		if !errors.Is(err, ErrUnauthorized) {
-			t.Fatalf("Run = %v, esperava ErrUnauthorized", err)
+	case failure := <-done:
+		if !errors.Is(failure, ErrUnauthorized) {
+			test.Fatalf("Run = %v, esperava ErrUnauthorized", failure)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("Run não parou após 401")
+		test.Fatal("Run não parou após 401")
 	}
 }
 
-func TestServerShutdownTriggersReconnect(t *testing.T) {
-	srv := fakeServer(t, func(n int64, conn *websocket.Conn, r *http.Request) {
-		if n == 1 {
-			conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"server.shutdown"}`))
-			conn.Close(websocket.StatusGoingAway, "")
+func TestServerShutdownTriggersReconnect(test *testing.T) {
+	server := fakeServer(test, func(affectedRows int64, connection *websocket.Conn, request *http.Request) {
+		if affectedRows == 1 {
+			connection.Write(request.Context(), websocket.MessageText, []byte(`{"type":"server.shutdown"}`))
+			connection.Close(websocket.StatusGoingAway, "")
 			return
 		}
-		conn.Read(r.Context())
+		connection.Read(request.Context())
 	})
-	c, states := newTestClient(wsURL(t, srv), "valido")
+	client, states := newTestClient(wsURL(test, server), "valido")
 	var connects atomic.Int64
-	c.OnConnected = func() { connects.Add(1) }
+	client.OnConnected = func() { connects.Add(1) }
 
-	ctx, cancel := context.WithCancel(context.Background())
+	requestContext, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go c.Run(ctx)
+	go client.Run(requestContext)
 
-	waitState(t, states, StateConnected)
-	waitState(t, states, StateConnecting)
-	waitState(t, states, StateConnected)
+	waitState(test, states, StateConnected)
+	waitState(test, states, StateConnecting)
+	waitState(test, states, StateConnected)
 	if connects.Load() != 2 {
-		t.Errorf("conexões = %d", connects.Load())
+		test.Errorf("conexões = %d", connects.Load())
 	}
 	select {
-	case env := <-c.Received():
-		t.Errorf("server.shutdown não deveria ser repassado: %+v", env)
+	case envelope := <-client.Received():
+		test.Errorf("server.shutdown não deveria ser repassado: %+v", envelope)
 	default:
 	}
 }
 
-func TestHeartbeatDetectsDeadConnection(t *testing.T) {
+func TestHeartbeatDetectsDeadConnection(test *testing.T) {
 	// O servidor aceita mas nunca lê: o pong não volta e o ping expira.
 	block := make(chan struct{})
-	t.Cleanup(func() { close(block) })
-	srv := fakeServer(t, func(n int64, conn *websocket.Conn, r *http.Request) {
-		if n == 1 {
+	test.Cleanup(func() { close(block) })
+	server := fakeServer(test, func(affectedRows int64, connection *websocket.Conn, request *http.Request) {
+		if affectedRows == 1 {
 			<-block
 			return
 		}
-		conn.Read(r.Context())
+		connection.Read(request.Context())
 	})
-	opts := fastOptions
-	opts.PingInterval = 20 * time.Millisecond
-	opts.PingTimeout = 50 * time.Millisecond
+	options := fastOptions
+	options.PingInterval = 20 * time.Millisecond
+	options.PingTimeout = 50 * time.Millisecond
 	states := make(chan string, 32)
-	c := New(wsURL(t, srv), func() string { return "valido" }, opts)
-	c.OnState = func(s string) { states <- s }
+	client := New(wsURL(test, server), func() string { return "valido" }, options)
+	client.OnState = func(value string) { states <- value }
 
-	ctx, cancel := context.WithCancel(context.Background())
+	requestContext, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go c.Run(ctx)
+	go client.Run(requestContext)
 
-	waitState(t, states, StateConnected)
-	waitState(t, states, StateConnecting)
-	waitState(t, states, StateConnected)
+	waitState(test, states, StateConnected)
+	waitState(test, states, StateConnecting)
+	waitState(test, states, StateConnected)
 }
 
-func TestBackoffGrowsWithJitterAndCap(t *testing.T) {
-	base, max := time.Second, 30*time.Second
-	low := func() float64 { return 0 }
-	high := func() float64 { return 1 }
+func TestBackoffGrowsWithJitterAndCap(test *testing.T) {
+	baseDelay, maxDelay := time.Second, 30*time.Second
+	lowestJitter := func() float64 { return 0 }
+	highestJitter := func() float64 { return 1 }
 	cases := []struct {
-		attempt   int
-		min, maxD time.Duration
+		attempt          int
+		wantMin, wantMax time.Duration
 	}{
 		{0, 500 * time.Millisecond, time.Second},
 		{1, time.Second, 2 * time.Second},
@@ -265,12 +265,12 @@ func TestBackoffGrowsWithJitterAndCap(t *testing.T) {
 		{5, 15 * time.Second, 30 * time.Second},
 		{60, 15 * time.Second, 30 * time.Second},
 	}
-	for _, tc := range cases {
-		if got := backoff(tc.attempt, base, max, low); got != tc.min {
-			t.Errorf("backoff(%d) mínimo = %v, esperava %v", tc.attempt, got, tc.min)
+	for _, testCase := range cases {
+		if got := backoff(testCase.attempt, baseDelay, maxDelay, lowestJitter); got != testCase.wantMin {
+			test.Errorf("backoff(%d) mínimo = %v, esperava %v", testCase.attempt, got, testCase.wantMin)
 		}
-		if got := backoff(tc.attempt, base, max, high); got != tc.maxD {
-			t.Errorf("backoff(%d) máximo = %v, esperava %v", tc.attempt, got, tc.maxD)
+		if got := backoff(testCase.attempt, baseDelay, maxDelay, highestJitter); got != testCase.wantMax {
+			test.Errorf("backoff(%d) máximo = %v, esperava %v", testCase.attempt, got, testCase.wantMax)
 		}
 	}
 }

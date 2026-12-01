@@ -38,7 +38,7 @@ function find(node, tagName) {
   return null;
 }
 
-test('envia para a conversa original mesmo quando a pessoa troca de conversa durante a gravação', async (t) => {
+test('envia para a conversa original mesmo quando a pessoa troca de conversa durante a gravação', async (testContext) => {
   const previousNode = globalThis.Node;
   const previousDocument = globalThis.document;
   globalThis.Node = TestNode;
@@ -47,7 +47,7 @@ test('envia para a conversa original mesmo quando a pessoa troca de conversa dur
     createElementNS: (_namespace, tag) => new TestNode(tag),
     createTextNode: (value) => Object.assign(new TestNode('#text'), { textContent: value }),
   };
-  t.after(() => {
+  testContext.after(() => {
     globalThis.Node = previousNode;
     globalThis.document = previousDocument;
   });
@@ -56,16 +56,16 @@ test('envia para a conversa original mesmo quando a pessoa troca de conversa dur
   let firstSaveStarted;
   const started = new Promise((resolve) => { firstSaveStarted = resolve; });
   const sent = [];
-  const me = { id: 1, username: 'ana', display_name: 'Ana' };
+  const currentUser = { id: 1, username: 'ana', display_name: 'Ana' };
   const page = { items: [], loaded: true, hasMore: false, loading: false, error: '' };
-  const conversation = (id) => ({
-    id, type: 'direct', members: [
+  const conversation = (conversationId) => ({
+    id: conversationId, type: 'direct', members: [
       { user_id: 1, username: 'ana', display_name: 'Ana' },
-      { user_id: id + 1, username: `pessoa${id}`, display_name: `Pessoa ${id}` },
+      { user_id: conversationId + 1, username: `pessoa${conversationId}`, display_name: `Pessoa ${conversationId}` },
     ],
   });
-  const props = (id) => ({
-    conversation: conversation(id), me, page,
+  const props = (conversationId) => ({
+    conversation: conversation(conversationId), currentUser, page,
     onLoadDraft: async () => '',
     onSaveDraft: async (_conversationId, body) => {
       if (body === 'Mensagem para A') {
@@ -75,12 +75,12 @@ test('envia para a conversa original mesmo quando a pessoa troca de conversa dur
         });
       }
     },
-    onSend: async (body) => { sent.push({ conversationId: id, body }); },
+    onSend: async (body) => { sent.push({ conversationId, body }); },
   });
 
   const chat = createChatWindow(props(1));
-  const textarea = find(chat.el, 'textarea');
-  const form = find(chat.el, 'form');
+  const textarea = find(chat.element, 'textarea');
+  const form = find(chat.element, 'form');
   textarea.value = 'Mensagem para A';
   textarea.fire('input');
   const submission = form.requestSubmit();

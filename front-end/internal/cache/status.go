@@ -10,8 +10,8 @@ import (
 
 // execer é o que *sql.DB e *sql.Tx têm em comum para os comandos deste arquivo.
 type execer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(requestContext context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(requestContext context.Context, query string, args ...any) *sql.Row
 }
 
 // sessionUser é o usuário dono do cache, lido da sessão salva. Sem sessão, os comandos que dependem dele não
@@ -27,117 +27,117 @@ type Receipts struct {
 
 // ApplyReceipt grava a confirmação de entrega ou leitura de um membro (as posições nunca voltam) e recalcula o
 // status das mensagens do dono do cache. Ler implica ter recebido. Devolve a posição comum aos outros membros.
-func (c *Cache) ApplyReceipt(ctx context.Context, conversationID, userID, upTo int64, status string) (Receipts, error) {
+func (localCache *Cache) ApplyReceipt(requestContext context.Context, conversationID, userID, upTo int64, status string) (Receipts, error) {
 	var receipts Receipts
-	err := c.inTx(ctx, func(tx *sql.Tx) error {
+	failure := localCache.inTransaction(requestContext, func(transaction *sql.Tx) error {
 		query := `UPDATE members SET last_delivered = MAX(last_delivered, ?) WHERE conversation_id = ? AND user_id = ?`
 		if status == api.StatusRead {
 			query = `UPDATE members SET last_delivered = MAX(last_delivered, ?1), last_read = MAX(last_read, ?1)
 				WHERE conversation_id = ?2 AND user_id = ?3`
 		}
-		if _, err := tx.ExecContext(ctx, query, upTo, conversationID, userID); err != nil {
-			return err
+		if _, failure := transaction.ExecContext(requestContext, query, upTo, conversationID, userID); failure != nil {
+			return failure
 		}
-		var err error
-		receipts, err = refreshOwnStatuses(ctx, tx, conversationID)
-		return err
+		var failure error
+		receipts, failure = refreshOwnStatuses(requestContext, transaction, conversationID)
+		return failure
 	})
-	return receipts, err
+	return receipts, failure
 }
 
 // refreshOwnStatuses promove as mensagens do dono do cache para delivered/read conforme as posições dos outros
 // membros: em grupos, só quando todos confirmaram. O status nunca regride e failed/pending não mudam.
-func refreshOwnStatuses(ctx context.Context, db execer, conversationID int64) (Receipts, error) {
+func refreshOwnStatuses(requestContext context.Context, database execer, conversationID int64) (Receipts, error) {
 	var delivered, read sql.NullInt64
-	err := db.QueryRowContext(ctx, `SELECT MIN(last_delivered), MIN(last_read) FROM members
+	failure := database.QueryRowContext(requestContext, `SELECT MIN(last_delivered), MIN(last_read) FROM members
 		WHERE conversation_id = ? AND user_id != `+sessionUser, conversationID).Scan(&delivered, &read)
-	if err != nil {
-		return Receipts{}, err
+	if failure != nil {
+		return Receipts{}, failure
 	}
 	receipts := Receipts{Delivered: delivered.Int64, Read: read.Int64}
 	if !delivered.Valid {
 		return receipts, nil // ninguém além do dono do cache
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE messages SET status = 'read'
+	if _, failure := database.ExecContext(requestContext, `UPDATE messages SET status = 'read'
 		WHERE conversation_id = ? AND sender_id = `+sessionUser+` AND sequence <= ? AND status IN ('sent', 'delivered')`,
-		conversationID, receipts.Read); err != nil {
-		return Receipts{}, err
+		conversationID, receipts.Read); failure != nil {
+		return Receipts{}, failure
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE messages SET status = 'delivered'
+	if _, failure := database.ExecContext(requestContext, `UPDATE messages SET status = 'delivered'
 		WHERE conversation_id = ? AND sender_id = `+sessionUser+` AND sequence <= ? AND status = 'sent'`,
-		conversationID, receipts.Delivered); err != nil {
-		return Receipts{}, err
+		conversationID, receipts.Delivered); failure != nil {
+		return Receipts{}, failure
 	}
 	return receipts, nil
 }
 
 // MarkRead registra que o usuário leu a conversa até upTo e recalcula as não lidas: mensagens de outros com
 // sequência maior que a última lida.
-func (c *Cache) MarkRead(ctx context.Context, conversationID, userID, upTo int64) error {
-	return c.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE members SET last_delivered = MAX(last_delivered, ?1),
+func (localCache *Cache) MarkRead(requestContext context.Context, conversationID, userID, upTo int64) error {
+	return localCache.inTransaction(requestContext, func(transaction *sql.Tx) error {
+		if _, failure := transaction.ExecContext(requestContext, `UPDATE members SET last_delivered = MAX(last_delivered, ?1),
 			last_read = MAX(last_read, ?1) WHERE conversation_id = ?2 AND user_id = ?3`,
-			upTo, conversationID, userID); err != nil {
-			return err
+			upTo, conversationID, userID); failure != nil {
+			return failure
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE conversations SET unread_count = (
+		_, failure := transaction.ExecContext(requestContext, `UPDATE conversations SET unread_count = (
 			SELECT COUNT(*) FROM messages m WHERE m.conversation_id = conversations.id AND m.sender_id != ?1
 			  AND m.sequence > MAX(?2, COALESCE((SELECT last_read FROM members
 			    WHERE conversation_id = conversations.id AND user_id = ?1), 0)))
 			WHERE id = ?3`, userID, upTo, conversationID)
-		return err
+		return failure
 	})
 }
 
 // SaveReceived grava mensagens recebidas do servidor e soma às não lidas as que são de outros membros e ainda
 // não estavam no cache, tudo na mesma transação (a mesma mensagem pode chegar ao vivo e pelo REST ao mesmo tempo).
 // Devolve quantas eram novas.
-func (c *Cache) SaveReceived(ctx context.Context, messages []api.Message, userID int64) (int, error) {
+func (localCache *Cache) SaveReceived(requestContext context.Context, messages []api.Message, userID int64) (int, error) {
 	fresh := 0
-	err := c.inTx(ctx, func(tx *sql.Tx) error {
+	failure := localCache.inTransaction(requestContext, func(transaction *sql.Tx) error {
 		fresh = 0
 		touched := make(map[int64]bool)
-		for _, msg := range messages {
-			var one int
-			err := tx.QueryRowContext(ctx, `SELECT 1 FROM messages WHERE conversation_id = ? AND sequence = ?`,
-				msg.ConversationID, msg.Sequence).Scan(&one)
-			known := err == nil
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
+		for _, message := range messages {
+			var exists int
+			failure := transaction.QueryRowContext(requestContext, `SELECT 1 FROM messages WHERE conversation_id = ? AND sequence = ?`,
+				message.ConversationID, message.Sequence).Scan(&exists)
+			known := failure == nil
+			if failure != nil && !errors.Is(failure, sql.ErrNoRows) {
+				return failure
 			}
-			if err := saveMessage(ctx, tx, msg); err != nil {
-				return err
+			if failure := saveMessage(requestContext, transaction, message); failure != nil {
+				return failure
 			}
-			touched[msg.ConversationID] = true
+			touched[message.ConversationID] = true
 			if known {
 				continue
 			}
 			fresh++
-			if msg.SenderID != userID {
-				if _, err := tx.ExecContext(ctx, `UPDATE conversations SET unread_count = unread_count + 1
-					WHERE id = ?`, msg.ConversationID); err != nil {
-					return err
+			if message.SenderID != userID {
+				if _, failure := transaction.ExecContext(requestContext, `UPDATE conversations SET unread_count = unread_count + 1
+					WHERE id = ?`, message.ConversationID); failure != nil {
+					return failure
 				}
 			}
 		}
-		for id := range touched {
-			if _, err := refreshOwnStatuses(ctx, tx, id); err != nil {
-				return err
+		for conversationID := range touched {
+			if _, failure := refreshOwnStatuses(requestContext, transaction, conversationID); failure != nil {
+				return failure
 			}
 		}
 		return nil
 	})
-	return fresh, wrap("salvar mensagens recebidas", err)
+	return fresh, wrap("salvar mensagens recebidas", failure)
 }
 
 // SetPresence atualiza o indicador online do usuário em todas as conversas.
-func (c *Cache) SetPresence(ctx context.Context, userID int64, online bool) error {
-	c.changeMu.Lock()
-	defer c.changeMu.Unlock()
-	_, err := c.db.ExecContext(ctx, `UPDATE members SET online = ? WHERE user_id = ?`, online, userID)
-	if err != nil {
-		return wrap("atualizar presença", err)
+func (localCache *Cache) SetPresence(requestContext context.Context, userID int64, online bool) error {
+	localCache.changeMutex.Lock()
+	defer localCache.changeMutex.Unlock()
+	_, failure := localCache.database.ExecContext(requestContext, `UPDATE members SET online = ? WHERE user_id = ?`, online, userID)
+	if failure != nil {
+		return wrap("atualizar presença", failure)
 	}
-	c.revision++
+	localCache.revision++
 	return nil
 }

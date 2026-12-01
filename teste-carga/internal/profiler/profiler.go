@@ -19,9 +19,9 @@ import (
 	"time"
 )
 
-// Sample é uma leitura do estado do servidor; At é o tempo desde o início.
+// Sample é uma leitura do estado do servidor; Elapsed é o tempo desde o início.
 type Sample struct {
-	At             time.Duration `json:"at_ns"`
+	Elapsed        time.Duration `json:"at_ns"`
 	Goroutines     int           `json:"goroutines"`
 	HeapAllocBytes uint64        `json:"heap_alloc_bytes"`
 	HeapInuseBytes uint64        `json:"heap_inuse_bytes"`
@@ -34,111 +34,111 @@ type Sampler struct {
 	HTTP     *http.Client
 }
 
-func (s *Sampler) get(ctx context.Context, path string) (io.ReadCloser, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(s.BaseURL, "/")+path, nil)
-	if err != nil {
-		return nil, err
+func (sampler *Sampler) get(requestContext context.Context, path string) (io.ReadCloser, error) {
+	httpRequest, failure := http.NewRequestWithContext(requestContext, http.MethodGet, strings.TrimRight(sampler.BaseURL, "/")+path, nil)
+	if failure != nil {
+		return nil, failure
 	}
-	client := s.HTTP
+	client := sampler.HTTP
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
+	response, failure := client.Do(httpRequest)
+	if failure != nil {
+		return nil, failure
 	}
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("pprof %s respondeu %d", path, resp.StatusCode)
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		return nil, fmt.Errorf("pprof %s respondeu %d", path, response.StatusCode)
 	}
-	return resp.Body, nil
+	return response.Body, nil
 }
 
 // Available diz se o índice do pprof responde.
-func (s *Sampler) Available(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+func (sampler *Sampler) Available(requestContext context.Context) bool {
+	requestContext, cancel := context.WithTimeout(requestContext, 2*time.Second)
 	defer cancel()
-	body, err := s.get(ctx, "/debug/pprof/")
-	if err != nil {
+	body, failure := sampler.get(requestContext, "/debug/pprof/")
+	if failure != nil {
 		return false
 	}
 	body.Close()
 	return true
 }
 
-// Run amostra na hora e depois a cada Interval até ctx acabar. Leituras que
+// Run amostra na hora e depois a cada Interval até requestContext acabar. Leituras que
 // falham são puladas.
-func (s *Sampler) Run(ctx context.Context, start time.Time) []Sample {
+func (sampler *Sampler) Run(requestContext context.Context, start time.Time) []Sample {
 	var samples []Sample
-	ticker := time.NewTicker(s.Interval)
+	ticker := time.NewTicker(sampler.Interval)
 	defer ticker.Stop()
 	for {
-		if sample, err := s.sample(ctx, start); err == nil {
+		if sample, failure := sampler.sample(requestContext, start); failure == nil {
 			samples = append(samples, sample)
 		}
 		select {
-		case <-ctx.Done():
+		case <-requestContext.Done():
 			return samples
 		case <-ticker.C:
 		}
 	}
 }
 
-func (s *Sampler) sample(ctx context.Context, start time.Time) (Sample, error) {
-	at := time.Since(start)
-	body, err := s.get(ctx, "/debug/pprof/goroutine?debug=1")
-	if err != nil {
-		return Sample{}, err
+func (sampler *Sampler) sample(requestContext context.Context, start time.Time) (Sample, error) {
+	elapsed := time.Since(start)
+	body, failure := sampler.get(requestContext, "/debug/pprof/goroutine?debug=1")
+	if failure != nil {
+		return Sample{}, failure
 	}
-	goroutines, err := parseGoroutines(body)
+	goroutines, failure := parseGoroutines(body)
 	body.Close()
-	if err != nil {
-		return Sample{}, err
+	if failure != nil {
+		return Sample{}, failure
 	}
-	body, err = s.get(ctx, "/debug/pprof/heap?debug=1")
-	if err != nil {
-		return Sample{}, err
+	body, failure = sampler.get(requestContext, "/debug/pprof/heap?debug=1")
+	if failure != nil {
+		return Sample{}, failure
 	}
 	defer body.Close()
-	alloc, inuse, err := parseHeap(body)
-	if err != nil {
-		return Sample{}, err
+	alloc, inuse, failure := parseHeap(body)
+	if failure != nil {
+		return Sample{}, failure
 	}
-	return Sample{At: at, Goroutines: goroutines, HeapAllocBytes: alloc, HeapInuseBytes: inuse}, nil
+	return Sample{Elapsed: elapsed, Goroutines: goroutines, HeapAllocBytes: alloc, HeapInuseBytes: inuse}, nil
 }
 
 // CaptureCPU grava um perfil de CPU de seconds segundos em path.
-func (s *Sampler) CaptureCPU(ctx context.Context, seconds int, path string) error {
-	return s.save(ctx, fmt.Sprintf("/debug/pprof/profile?seconds=%d", seconds), path)
+func (sampler *Sampler) CaptureCPU(requestContext context.Context, seconds int, path string) error {
+	return sampler.save(requestContext, fmt.Sprintf("/debug/pprof/profile?seconds=%d", seconds), path)
 }
 
 // CaptureHeap grava o perfil de heap atual em path.
-func (s *Sampler) CaptureHeap(ctx context.Context, path string) error {
-	return s.save(ctx, "/debug/pprof/heap", path)
+func (sampler *Sampler) CaptureHeap(requestContext context.Context, path string) error {
+	return sampler.save(requestContext, "/debug/pprof/heap", path)
 }
 
-func (s *Sampler) save(ctx context.Context, url, path string) error {
-	body, err := s.get(ctx, url)
-	if err != nil {
-		return err
+func (sampler *Sampler) save(requestContext context.Context, url, path string) error {
+	body, failure := sampler.get(requestContext, url)
+	if failure != nil {
+		return failure
 	}
 	defer body.Close()
-	f, err := os.Create(path)
-	if err != nil {
-		return err
+	file, failure := os.Create(path)
+	if failure != nil {
+		return failure
 	}
-	if _, err := io.Copy(f, body); err != nil {
-		f.Close()
-		return err
+	if _, failure := io.Copy(file, body); failure != nil {
+		file.Close()
+		return failure
 	}
-	return f.Close()
+	return file.Close()
 }
 
 // parseGoroutines lê "goroutine profile: total N" da primeira linha.
-func parseGoroutines(r io.Reader) (int, error) {
-	line, err := bufio.NewReader(r).ReadString('\n')
-	if err != nil && line == "" {
-		return 0, err
+func parseGoroutines(reader io.Reader) (int, error) {
+	line, failure := bufio.NewReader(reader).ReadString('\n')
+	if failure != nil && line == "" {
+		return 0, failure
 	}
 	const prefix = "goroutine profile: total "
 	if !strings.HasPrefix(line, prefix) {
@@ -148,26 +148,26 @@ func parseGoroutines(r io.Reader) (int, error) {
 }
 
 // parseHeap lê as linhas "# HeapAlloc = N" e "# HeapInuse = N".
-func parseHeap(r io.Reader) (alloc, inuse uint64, err error) {
+func parseHeap(reader io.Reader) (alloc, inuse uint64, failure error) {
 	var gotAlloc, gotInuse bool
-	scanner := bufio.NewScanner(r)
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if v, ok := strings.CutPrefix(line, "# HeapAlloc = "); ok {
-			if alloc, err = strconv.ParseUint(strings.TrimSpace(v), 10, 64); err != nil {
-				return 0, 0, err
+		if value, found := strings.CutPrefix(line, "# HeapAlloc = "); found {
+			if alloc, failure = strconv.ParseUint(strings.TrimSpace(value), 10, 64); failure != nil {
+				return 0, 0, failure
 			}
 			gotAlloc = true
-		} else if v, ok := strings.CutPrefix(line, "# HeapInuse = "); ok {
-			if inuse, err = strconv.ParseUint(strings.TrimSpace(v), 10, 64); err != nil {
-				return 0, 0, err
+		} else if value, found := strings.CutPrefix(line, "# HeapInuse = "); found {
+			if inuse, failure = strconv.ParseUint(strings.TrimSpace(value), 10, 64); failure != nil {
+				return 0, 0, failure
 			}
 			gotInuse = true
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return 0, 0, err
+	if failure := scanner.Err(); failure != nil {
+		return 0, 0, failure
 	}
 	if !gotAlloc || !gotInuse {
 		return 0, 0, errors.New("HeapAlloc/HeapInuse não encontrados")

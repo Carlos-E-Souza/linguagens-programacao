@@ -1,4 +1,4 @@
-import { h, setText, toggleClass } from '../utils/dom.js';
+import { buildElement, setText, toggleClass } from '../utils/dom.js';
 import { icon } from '../utils/icons.js';
 import { createDraftStore } from '../utils/drafts.js';
 
@@ -11,10 +11,10 @@ const MAX_HEIGHT_PX = 160;
 
 /**
  * Campo de escrita da conversa: Enter envia, Shift+Enter quebra a linha. Guarda um rascunho por conversa no cache.
- * props: { conversationId, onSend(body), onLoadDraft(id), onSaveDraft(id, body) }.
+ * props: { conversationId, onSend(body), onLoadDraft(conversationId), onSaveDraft(conversationId, body) }.
  */
 export function createMessageInput(props) {
-  const textarea = h('textarea', {
+  const textarea = buildElement('textarea', {
     class: 'message-input__field',
     rows: '1',
     placeholder: 'Escreva uma mensagem',
@@ -22,39 +22,39 @@ export function createMessageInput(props) {
     'aria-describedby': 'message-input-help',
     spellcheck: 'true',
   });
-  const help = h(
+  const help = buildElement(
     'span',
     { class: 'visually-hidden', id: 'message-input-help' },
     'Enter envia. Shift+Enter quebra a linha.',
   );
-  const counter = h('span', { class: 'message-input__counter', 'aria-live': 'polite' });
-  const sendButton = h(
+  const counter = buildElement('span', { class: 'message-input__counter', 'aria-live': 'polite' });
+  const sendButton = buildElement(
     'button',
     { class: 'message-input__send', type: 'submit', 'aria-label': 'Enviar mensagem', title: 'Enviar (Enter)' },
     icon('send'),
   );
-  const error = h('p', { class: 'message-input__error', role: 'alert' });
-  const form = h(
+  const error = buildElement('p', { class: 'message-input__error', role: 'alert' });
+  const form = buildElement(
     'form',
     { class: 'message-input', on: { submit: onSubmit } },
     error,
-    h('div', { class: 'message-input__box' }, textarea, counter),
+    buildElement('div', { class: 'message-input__box' }, textarea, counter),
     sendButton,
     help,
   );
 
   const drafts = createDraftStore(
-    (id) => props.onLoadDraft(id),
-    (id, body) => props.onSaveDraft(id, body),
+    (draftConversationId) => props.onLoadDraft(draftConversationId),
+    (draftConversationId, body) => props.onSaveDraft(draftConversationId, body),
   );
   let conversationId = null;
   let destroyed = false;
 
   textarea.addEventListener('input', () => {
-    const id = conversationId;
+    const originConversationId = conversationId;
     const body = textarea.value;
-    drafts.save(id, body).catch(() => {
-      if (!destroyed && conversationId === id && drafts.peek(id) === body) {
+    drafts.save(originConversationId, body).catch(() => {
+      if (!destroyed && conversationId === originConversationId && drafts.peek(originConversationId) === body) {
         showError('Não foi possível salvar o rascunho neste dispositivo.');
       }
     });
@@ -94,20 +94,20 @@ export function createMessageInput(props) {
     const body = textarea.value.trim();
     if (!body || [...body].length > MAX_MESSAGE_CHARS) return;
     // Limpa na hora: a mensagem aparece como pendente e a fila garante a entrega.
-    const id = conversationId;
+    const originConversationId = conversationId;
     const send = props.onSend;
     textarea.value = '';
     refresh();
     textarea.focus();
     try {
       // A gravação vazia vem depois das letras anteriores e antes do envio.
-      await drafts.save(id, '');
+      await drafts.save(originConversationId, '');
       await send(body);
-    } catch (err) {
+    } catch (caughtError) {
       // Se o envio falhar, guarda o texto de novo na conversa de origem.
-      if (drafts.peek(id) === '') drafts.save(id, body).catch(() => {});
-      if (conversationId !== id) return;
-      showError(err?.message || 'Não foi possível enviar a mensagem.');
+      if (drafts.peek(originConversationId) === '') drafts.save(originConversationId, body).catch(() => {});
+      if (conversationId !== originConversationId) return;
+      showError(caughtError?.message || 'Não foi possível enviar a mensagem.');
       if (!textarea.value) {
         textarea.value = body;
         refresh();
@@ -119,21 +119,21 @@ export function createMessageInput(props) {
     props = { ...props, ...next };
     if (props.conversationId !== conversationId) {
       conversationId = props.conversationId;
-      const id = conversationId;
-      textarea.value = drafts.peek(id) ?? '';
+      const originConversationId = conversationId;
+      textarea.value = drafts.peek(originConversationId) ?? '';
       showError('');
       refresh();
-      drafts.load(id).then((body) => {
-        if (destroyed || conversationId !== id || drafts.peek(id) !== body) return;
+      drafts.load(originConversationId).then((body) => {
+        if (destroyed || conversationId !== originConversationId || drafts.peek(originConversationId) !== body) return;
         textarea.value = body;
         refresh();
       }).catch(() => {
-        if (!destroyed && conversationId === id) showError('Não foi possível ler o rascunho salvo.');
+        if (!destroyed && conversationId === originConversationId) showError('Não foi possível ler o rascunho salvo.');
       });
-      queueMicrotask(() => { if (!destroyed && conversationId === id) textarea.focus(); });
+      queueMicrotask(() => { if (!destroyed && conversationId === originConversationId) textarea.focus(); });
     }
   }
 
   update(props);
-  return { el: form, update, flush: () => drafts.flush(), destroy() { destroyed = true; } };
+  return { element: form, update, flush: () => drafts.flush(), destroy() { destroyed = true; } };
 }

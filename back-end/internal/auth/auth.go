@@ -63,7 +63,7 @@ func DefaultHasher() *Hasher {
 // O bcrypt trunca em 72 bytes, então o final de uma senha mais longa seria
 // ignorado sem aviso. Rejeitá-la é mais seguro do que aceitar uma senha
 // cujo tamanho efetivo é menor do que parece.
-func (h *Hasher) HashPassword(password string) (string, error) {
+func (hasher *Hasher) HashPassword(password string) (string, error) {
 	if len(password) < MinPasswordLength {
 		return "", ErrWeakPassword
 	}
@@ -71,9 +71,9 @@ func (h *Hasher) HashPassword(password string) (string, error) {
 		return "", errors.New("password must be at most 72 bytes")
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), h.cost)
-	if err != nil {
-		return "", fmt.Errorf("hash password: %w", err)
+	hash, failure := bcrypt.GenerateFromPassword([]byte(password), hasher.cost)
+	if failure != nil {
+		return "", fmt.Errorf("hash password: %w", failure)
 	}
 
 	return string(hash), nil
@@ -83,8 +83,8 @@ func (h *Hasher) HashPassword(password string) (string, error) {
 //
 // bcrypt.CompareHashAndPassword tem tempo constante em relação ao hash,
 // então não vaza informação pelo tempo de resposta.
-func (h *Hasher) CheckPassword(hash, password string) error {
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
+func (hasher *Hasher) CheckPassword(hash, password string) error {
+	if failure := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); failure != nil {
 		return ErrInvalidCredentials
 	}
 	return nil
@@ -119,20 +119,20 @@ func NewTokenIssuer(secret string, expiry time.Duration) (*TokenIssuer, error) {
 //
 // O subject leva o ID do usuário como string porque a especificação JWT
 // define sub como string; ele é convertido de volta na validação.
-func (t *TokenIssuer) GenerateToken(userID int64) (string, error) {
+func (tokenIssuer *TokenIssuer) GenerateToken(userID int64) (string, error) {
 	now := time.Now()
 
 	claims := jwt.RegisteredClaims{
 		Subject:   fmt.Sprintf("%d", userID),
 		IssuedAt:  jwt.NewNumericDate(now),
-		ExpiresAt: jwt.NewNumericDate(now.Add(t.expiry)),
+		ExpiresAt: jwt.NewNumericDate(now.Add(tokenIssuer.expiry)),
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 
-	signed, err := token.SignedString(t.secret)
-	if err != nil {
-		return "", fmt.Errorf("sign token: %w", err)
+	signed, failure := token.SignedString(tokenIssuer.secret)
+	if failure != nil {
+		return "", fmt.Errorf("sign token: %w", failure)
 	}
 
 	return signed, nil
@@ -145,28 +145,28 @@ func (t *TokenIssuer) GenerateToken(userID int64) (string, error) {
 // poderia declarar "alg": "none", ou indicar um algoritmo assimétrico e
 // fazer a chave pública ser usada como segredo HMAC — o clássico ataque
 // de confusão de algoritmo do JWT.
-func (t *TokenIssuer) ValidateToken(raw string) (int64, error) {
-	token, err := jwt.ParseWithClaims(raw, &jwt.RegisteredClaims{},
+func (tokenIssuer *TokenIssuer) ValidateToken(rawText string) (int64, error) {
+	token, failure := jwt.ParseWithClaims(rawText, &jwt.RegisteredClaims{},
 		func(token *jwt.Token) (any, error) {
-			if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+			if _, found := token.Method.(*jwt.SigningMethodHMAC); !found {
 				return nil, fmt.Errorf("%w: unexpected signing method %q", ErrInvalidToken, token.Header["alg"])
 			}
-			return t.secret, nil
+			return tokenIssuer.secret, nil
 		},
-		jwt.WithValidMethods([]string{t.signingAlg}),
+		jwt.WithValidMethods([]string{tokenIssuer.signingAlg}),
 		jwt.WithExpirationRequired(),
 	)
-	if err != nil {
-		return 0, fmt.Errorf("%w: %v", ErrInvalidToken, err)
+	if failure != nil {
+		return 0, fmt.Errorf("%w: %v", ErrInvalidToken, failure)
 	}
 
-	claims, ok := token.Claims.(*jwt.RegisteredClaims)
-	if !ok || !token.Valid {
+	claims, found := token.Claims.(*jwt.RegisteredClaims)
+	if !found || !token.Valid {
 		return 0, ErrInvalidToken
 	}
 
 	var userID int64
-	if _, err := fmt.Sscanf(claims.Subject, "%d", &userID); err != nil {
+	if _, failure := fmt.Sscanf(claims.Subject, "%d", &userID); failure != nil {
 		return 0, fmt.Errorf("%w: subject %q is not a user id", ErrInvalidToken, claims.Subject)
 	}
 	if userID <= 0 {

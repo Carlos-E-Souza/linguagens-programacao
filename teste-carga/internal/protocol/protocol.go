@@ -41,11 +41,11 @@ func NewEnvelope(kind string, payload any) (Envelope, error) {
 	if payload == nil {
 		return Envelope{Type: kind}, nil
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return Envelope{}, fmt.Errorf("serializar payload de %s: %w", kind, err)
+	encoded, failure := json.Marshal(payload)
+	if failure != nil {
+		return Envelope{}, fmt.Errorf("serializar payload de %s: %w", kind, failure)
 	}
-	return Envelope{Type: kind, Data: raw}, nil
+	return Envelope{Type: kind, Data: encoded}, nil
 }
 
 // SendPayload publica uma mensagem; ClientID volta no ACK e no message.new.

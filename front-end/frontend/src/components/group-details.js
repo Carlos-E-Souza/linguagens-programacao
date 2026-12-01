@@ -1,4 +1,4 @@
-import { h, reconcileChildren, setText, toggleClass } from '../utils/dom.js';
+import { buildElement, reconcileChildren, setText, toggleClass } from '../utils/dom.js';
 import { conversationTitle } from '../utils/conversations.js';
 import { createAvatar } from './avatar.js';
 import { createMemberPicker } from './member-picker.js';
@@ -10,28 +10,28 @@ const CONFIRM_MS = 4000;
 /**
  * Detalhes do grupo: membros com presença e papel, adicionar pessoas, remover membro (só administradores) e sair.
  * Acompanha a conversa ao vivo: o dono chama update({ conversation }) a cada mudança no store.
- * props: { conversation, me, search(term), onAdd(memberIds), onRemove(userId), onLeave(), onClose() } — as três
+ * props: { conversation, currentUser, search(term), onAdd(memberIds), onRemove(userId), onLeave(), onClose() } — as três
  * ações devolvem Promise e rejeitam com Error exibível.
  */
 export function createGroupDetails(props) {
-  const summary = h('p', { class: 'group-details__summary' });
-  const list = h('ul', { class: 'group-details__members', 'aria-label': 'Membros' });
-  const error = h('p', { class: 'modal__error', role: 'alert', hidden: true });
+  const summary = buildElement('p', { class: 'group-details__summary' });
+  const list = buildElement('ul', { class: 'group-details__members', 'aria-label': 'Membros' });
+  const error = buildElement('p', { class: 'modal__error', role: 'alert', hidden: true });
 
   const picker = createMemberPicker({
     search: (term) => props.search(term),
     label: 'Adicionar pessoas ao grupo',
     onChange: refreshAdd,
   });
-  const addButton = h('button', { class: 'button button--primary', type: 'button', on: { click: add } }, 'Adicionar');
-  const addSection = h(
+  const addButton = buildElement('button', { class: 'button button--primary', type: 'button', on: { click: add } }, 'Adicionar');
+  const addSection = buildElement(
     'section',
     { class: 'group-details__add', 'aria-label': 'Adicionar pessoas' },
-    picker.el,
-    h('div', { class: 'group-details__actions' }, addButton),
+    picker.element,
+    buildElement('div', { class: 'group-details__actions' }, addButton),
   );
 
-  const leaveButton = h('button', { class: 'button button--danger', type: 'button', on: { click: leave } }, 'Sair do grupo');
+  const leaveButton = buildElement('button', { class: 'button button--danger', type: 'button', on: { click: leave } }, 'Sair do grupo');
 
   const modal = createModal({
     title: '',
@@ -51,7 +51,7 @@ export function createGroupDetails(props) {
   }
 
   function isAdmin() {
-    return props.conversation.members?.some((m) => m.user_id === props.me.id && m.role === 'admin');
+    return props.conversation.members?.some((member) => member.user_id === props.currentUser.id && member.role === 'admin');
   }
 
   function askConfirm(key) {
@@ -70,8 +70,8 @@ export function createGroupDetails(props) {
     render();
     try {
       await action();
-    } catch (err) {
-      showError(err?.message || 'Não foi possível concluir a ação.');
+    } catch (caughtError) {
+      showError(caughtError?.message || 'Não foi possível concluir a ação.');
     } finally {
       busy = false;
       confirming = null;
@@ -91,10 +91,10 @@ export function createGroupDetails(props) {
   }
 
   function add() {
-    const ids = picker.selected().map((u) => u.id);
-    if (ids.length === 0) return;
+    const memberIds = picker.selected().map((user) => user.id);
+    if (memberIds.length === 0) return;
     run(async () => {
-      await props.onAdd(ids);
+      await props.onAdd(memberIds);
       picker.clear();
     });
   }
@@ -109,40 +109,40 @@ export function createGroupDetails(props) {
     let row = rows.get(member.user_id);
     if (!row) {
       const avatar = createAvatar({ id: member.user_id, size: 'sm' });
-      const name = h('span', { class: 'group-details__name' });
-      const meta = h('span', { class: 'group-details__meta' });
-      const role = h('span', { class: 'group-details__role' }, 'Administrador');
-      const removeButton = h('button', {
+      const name = buildElement('span', { class: 'group-details__name' });
+      const meta = buildElement('span', { class: 'group-details__meta' });
+      const role = buildElement('span', { class: 'group-details__role' }, 'Administrador');
+      const removeButton = buildElement('button', {
         class: 'button button--link group-details__remove',
         type: 'button',
         on: { click: () => remove(member.user_id) },
       });
-      const li = h(
+      const listItem = buildElement(
         'li',
         { class: 'group-details__member' },
-        avatar.el,
-        h('span', { class: 'group-details__text' }, name, meta),
+        avatar.element,
+        buildElement('span', { class: 'group-details__text' }, name, meta),
         role,
         removeButton,
       );
-      row = { li, avatar, name, meta, role, removeButton };
+      row = { listItem, avatar, name, meta, role, removeButton };
       rows.set(member.user_id, row);
     }
     return row;
   }
 
   function render() {
-    const { conversation, me } = props;
+    const { conversation, currentUser } = props;
     const admin = isAdmin();
     const members = [...(conversation.members ?? [])].sort(
-      (a, b) =>
-        (b.user_id === me.id) - (a.user_id === me.id) ||
-        (b.role === 'admin') - (a.role === 'admin') ||
-        (a.display_name || a.username || '').localeCompare(b.display_name || b.username || '', 'pt-BR'),
+      (left, right) =>
+        (right.user_id === currentUser.id) - (left.user_id === currentUser.id) ||
+        (right.role === 'admin') - (left.role === 'admin') ||
+        (left.display_name || left.username || '').localeCompare(right.display_name || right.username || '', 'pt-BR'),
     );
-    const online = members.filter((m) => m.user_id !== me.id && m.online).length;
+    const online = members.filter((member) => member.user_id !== currentUser.id && member.online).length;
 
-    modal.update({ title: conversationTitle(conversation, me) });
+    modal.update({ title: conversationTitle(conversation, currentUser) });
     setText(
       summary,
       `${members.length} ${members.length === 1 ? 'membro' : 'membros'}` +
@@ -153,24 +153,24 @@ export function createGroupDetails(props) {
     const nodes = members.map((member) => {
       seen.add(member.user_id);
       const row = rowFor(member);
-      const self = member.user_id === me.id;
+      const isCurrentUser = member.user_id === currentUser.id;
       const name = member.display_name || member.username || 'Ex-membro';
-      row.avatar.update({ name, online: self ? undefined : member.online });
-      setText(row.name, self ? `${name} (você)` : name);
-      setText(row.meta, `@${member.username ?? ''}${self ? '' : member.online ? ' · online' : ' · offline'}`);
+      row.avatar.update({ name, online: isCurrentUser ? undefined : member.online });
+      setText(row.name, isCurrentUser ? `${name} (você)` : name);
+      setText(row.meta, `@${member.username ?? ''}${isCurrentUser ? '' : member.online ? ' · online' : ' · offline'}`);
       row.role.hidden = member.role !== 'admin';
-      row.removeButton.hidden = !admin || self;
+      row.removeButton.hidden = !admin || isCurrentUser;
       row.removeButton.disabled = busy;
       const asking = confirming === member.user_id;
       setText(row.removeButton, asking ? 'Confirmar remoção' : 'Remover');
       toggleClass(row.removeButton, 'group-details__remove--confirm', asking);
       row.removeButton.setAttribute('aria-label', asking ? `Confirmar remoção de ${name}` : `Remover ${name} do grupo`);
-      return row.li;
+      return row.listItem;
     });
-    for (const id of rows.keys()) if (!seen.has(id)) rows.delete(id);
+    for (const userId of rows.keys()) if (!seen.has(userId)) rows.delete(userId);
     reconcileChildren(list, nodes);
 
-    picker.update({ excludeIds: members.map((m) => m.user_id), disabled: busy });
+    picker.update({ excludeIds: members.map((member) => member.user_id), disabled: busy });
     refreshAdd();
 
     leaveButton.disabled = busy;
@@ -184,7 +184,7 @@ export function createGroupDetails(props) {
 
   update(props);
   return {
-    el: modal.el,
+    element: modal.element,
     update,
     open: () => modal.open(),
     destroy() {

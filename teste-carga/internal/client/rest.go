@@ -46,114 +46,114 @@ type apiError struct {
 
 // statusError é devolvido quando o servidor responde fora da faixa 2xx.
 type statusError struct {
-	status int
-	body   apiError
-	raw    string
+	status  int
+	body    apiError
+	rawBody string
 }
 
-func (e *statusError) Error() string {
-	return fmt.Sprintf("servidor respondeu %d: %s", e.status, e.raw)
+func (statusErr *statusError) Error() string {
+	return fmt.Sprintf("servidor respondeu %d: %s", statusErr.status, statusErr.rawBody)
 }
 
 // do envia uma requisição JSON e decodifica a resposta em out (se não nil).
-func (c *REST) do(ctx context.Context, method, path, token string, in, out any) error {
+func (restClient *REST) do(requestContext context.Context, method, path, token string, input, result any) error {
 	var body io.Reader
-	if in != nil {
-		data, err := json.Marshal(in)
-		if err != nil {
-			return err
+	if input != nil {
+		data, failure := json.Marshal(input)
+		if failure != nil {
+			return failure
 		}
 		body = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.BaseURL, "/")+path, body)
-	if err != nil {
-		return err
+	httpRequest, failure := http.NewRequestWithContext(requestContext, method, strings.TrimRight(restClient.BaseURL, "/")+path, body)
+	if failure != nil {
+		return failure
 	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if input != nil {
+		httpRequest.Header.Set("Content-Type", "application/json")
 	}
 	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+		httpRequest.Header.Set("Authorization", "Bearer "+token)
 	}
-	httpClient := c.HTTP
+	httpClient := restClient.HTTP
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return err
+	response, failure := httpClient.Do(httpRequest)
+	if failure != nil {
+		return failure
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
+	defer response.Body.Close()
+	data, failure := io.ReadAll(response.Body)
+	if failure != nil {
+		return failure
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		se := &statusError{status: resp.StatusCode, raw: strings.TrimSpace(string(data))}
-		_ = json.Unmarshal(data, &se.body)
-		return se
+	if response.StatusCode < 200 || response.StatusCode > 299 {
+		statusErr := &statusError{status: response.StatusCode, rawBody: strings.TrimSpace(string(data))}
+		_ = json.Unmarshal(data, &statusErr.body)
+		return statusErr
 	}
-	if out == nil {
+	if result == nil {
 		return nil
 	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("decodificar resposta de %s %s: %w", method, path, err)
+	if failure := json.Unmarshal(data, result); failure != nil {
+		return fmt.Errorf("decodificar resposta de %s %s: %w", method, path, failure)
 	}
 	return nil
 }
 
 // EnsureUser cadastra o usuário; se ele já existe, devolve created=false sem erro.
-func (c *REST) EnsureUser(ctx context.Context, username, password string) (bool, error) {
-	err := c.do(ctx, http.MethodPost, "/api/auth/register", "", map[string]string{
+func (restClient *REST) EnsureUser(requestContext context.Context, username, password string) (bool, error) {
+	failure := restClient.do(requestContext, http.MethodPost, "/api/auth/register", "", map[string]string{
 		"username": username, "display_name": username, "password": password,
 	}, nil)
-	var se *statusError
-	if errors.As(err, &se) && se.status == http.StatusConflict && se.body.Code == "username_taken" {
+	var statusErr *statusError
+	if errors.As(failure, &statusErr) && statusErr.status == http.StatusConflict && statusErr.body.Code == "username_taken" {
 		return false, nil
 	}
-	if err != nil {
-		return false, fmt.Errorf("cadastrar %s: %w", username, err)
+	if failure != nil {
+		return false, fmt.Errorf("cadastrar %s: %w", username, failure)
 	}
 	return true, nil
 }
 
 // Login devolve o token JWT e o id do usuário.
-func (c *REST) Login(ctx context.Context, username, password string) (string, int64, error) {
-	var out struct {
+func (restClient *REST) Login(requestContext context.Context, username, password string) (string, int64, error) {
+	var response struct {
 		Token string `json:"token"`
 		User  struct {
 			ID int64 `json:"id"`
 		} `json:"user"`
 	}
-	if err := c.do(ctx, http.MethodPost, "/api/auth/login", "", map[string]string{
+	if failure := restClient.do(requestContext, http.MethodPost, "/api/auth/login", "", map[string]string{
 		"username": username, "password": password,
-	}, &out); err != nil {
-		return "", 0, fmt.Errorf("login de %s: %w", username, err)
+	}, &response); failure != nil {
+		return "", 0, fmt.Errorf("login de %s: %w", username, failure)
 	}
-	return out.Token, out.User.ID, nil
+	return response.Token, response.User.ID, nil
 }
 
 // ListConversations lista as conversas do dono do token, com membros.
-func (c *REST) ListConversations(ctx context.Context, token string) ([]RemoteConversation, error) {
-	var out []RemoteConversation
-	if err := c.do(ctx, http.MethodGet, "/api/conversations", token, nil, &out); err != nil {
-		return nil, fmt.Errorf("listar conversas: %w", err)
+func (restClient *REST) ListConversations(requestContext context.Context, token string) ([]RemoteConversation, error) {
+	var conversations []RemoteConversation
+	if failure := restClient.do(requestContext, http.MethodGet, "/api/conversations", token, nil, &conversations); failure != nil {
+		return nil, fmt.Errorf("listar conversas: %w", failure)
 	}
-	return out, nil
+	return conversations, nil
 }
 
 // CreateConversation cria uma conversa; members não inclui o criador. Para
 // "direct" o servidor devolve a conversa existente se o par já tiver uma.
-func (c *REST) CreateConversation(ctx context.Context, token, kind, name string, members []int64) (int64, error) {
-	var out struct {
+func (restClient *REST) CreateConversation(requestContext context.Context, token, kind, name string, members []int64) (int64, error) {
+	var response struct {
 		ID int64 `json:"id"`
 	}
-	if err := c.do(ctx, http.MethodPost, "/api/conversations", token, map[string]any{
+	if failure := restClient.do(requestContext, http.MethodPost, "/api/conversations", token, map[string]any{
 		"type": kind, "name": name, "members": members,
-	}, &out); err != nil {
-		return 0, fmt.Errorf("criar conversa %s %q: %w", kind, name, err)
+	}, &response); failure != nil {
+		return 0, fmt.Errorf("criar conversa %s %q: %w", kind, name, failure)
 	}
-	return out.ID, nil
+	return response.ID, nil
 }
 
 // EnsureGroup procura em existing o grupo chamado name. Se achar com o mesmo
@@ -162,37 +162,37 @@ func (c *REST) CreateConversation(ctx context.Context, token, kind, name string,
 func EnsureGroup(existing []RemoteConversation, name string, members []int64) (int64, bool, error) {
 	want := slices.Clone(members)
 	slices.Sort(want)
-	for _, c := range existing {
-		if c.Type != "group" || c.Name != name {
+	for _, conversation := range existing {
+		if conversation.Type != "group" || conversation.Name != name {
 			continue
 		}
-		got := make([]int64, 0, len(c.Members))
-		for _, m := range c.Members {
-			got = append(got, m.UserID)
+		got := make([]int64, 0, len(conversation.Members))
+		for _, member := range conversation.Members {
+			got = append(got, member.UserID)
 		}
 		slices.Sort(got)
 		if !slices.Equal(got, want) {
 			return 0, false, fmt.Errorf("%s: %w", name, ErrGroupMismatch)
 		}
-		return c.ID, true, nil
+		return conversation.ID, true, nil
 	}
 	return 0, false, nil
 }
 
 // WSURL converte a URL HTTP do servidor na URL do endpoint /ws.
 func WSURL(serverURL string) (string, error) {
-	u, err := url.Parse(serverURL)
-	if err != nil {
-		return "", err
+	parsedURL, failure := url.Parse(serverURL)
+	if failure != nil {
+		return "", failure
 	}
-	switch u.Scheme {
+	switch parsedURL.Scheme {
 	case "http":
-		u.Scheme = "ws"
+		parsedURL.Scheme = "ws"
 	case "https":
-		u.Scheme = "wss"
+		parsedURL.Scheme = "wss"
 	default:
-		return "", fmt.Errorf("esquema %q não suportado (use http ou https)", u.Scheme)
+		return "", fmt.Errorf("esquema %q não suportado (use http ou https)", parsedURL.Scheme)
 	}
-	u.Path = "/ws"
-	return u.String(), nil
+	parsedURL.Path = "/ws"
+	return parsedURL.String(), nil
 }

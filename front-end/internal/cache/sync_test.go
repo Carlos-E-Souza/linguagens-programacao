@@ -9,68 +9,68 @@ import (
 	"github.com/Carlos-E-Souza/linguagens-programacao/front-end/internal/api"
 )
 
-func TestSyncCursorOnlyAdvancesAfterCompleteBackfill(t *testing.T) {
-	ctx := context.Background()
-	c := openTest(t)
-	last := message(1, 5, 2, "five")
-	if err := c.SaveConversations(ctx, []api.Conversation{{
+func TestSyncCursorOnlyAdvancesAfterCompleteBackfill(test *testing.T) {
+	requestContext := context.Background()
+	localCache := openTest(test)
+	last := newTestMessage(1, 5, 2, "five")
+	if failure := localCache.SaveConversations(requestContext, []api.Conversation{{
 		ID: 1, Type: api.ConversationDirect, LastSequence: 5, LastMessage: &last,
-	}}); err != nil {
-		t.Fatal(err)
+	}}); failure != nil {
+		test.Fatal(failure)
 	}
 	check := func(want int64) {
-		t.Helper()
-		got, err := c.SyncCursor(ctx, 1)
-		if err != nil || got != want {
-			t.Fatalf("cursor = %d, erro = %v; queria %d", got, err, want)
+		test.Helper()
+		got, failure := localCache.SyncCursor(requestContext, 1)
+		if failure != nil || got != want {
+			test.Fatalf("cursor = %d, erro = %v; queria %d", got, failure, want)
 		}
 	}
 	check(5)
-	if err := c.SaveMessages(ctx, []api.Message{message(1, 6, 2, "six")}); err != nil {
-		t.Fatal(err)
+	if failure := localCache.SaveMessages(requestContext, []api.Message{newTestMessage(1, 6, 2, "six")}); failure != nil {
+		test.Fatal(failure)
 	}
 	check(5) // Uma mensagem guardada ainda não prova que não há lacunas.
-	if err := c.SaveSyncCursor(ctx, 1, 6); err != nil {
-		t.Fatal(err)
+	if failure := localCache.SaveSyncCursor(requestContext, 1, 6); failure != nil {
+		test.Fatal(failure)
 	}
 	check(6)
-	if err := c.SaveSyncCursor(ctx, 1, 4); err != nil {
-		t.Fatal(err)
+	if failure := localCache.SaveSyncCursor(requestContext, 1, 4); failure != nil {
+		test.Fatal(failure)
 	}
 	check(6) // Um resultado antigo não pode fazer o cursor voltar.
 }
 
-func TestOpeningOldCacheFreezesCursorBeforeRESTRefresh(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "antigo.db")
-	c, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
+func TestOpeningOldCacheFreezesCursorBeforeRESTRefresh(test *testing.T) {
+	requestContext := context.Background()
+	path := filepath.Join(test.TempDir(), "antigo.db")
+	localCache, failure := Open(path)
+	if failure != nil {
+		test.Fatal(failure)
 	}
-	last := message(1, 5, 2, "five")
-	if err := c.SaveConversations(ctx, []api.Conversation{{ID: 1, LastSequence: 5, LastMessage: &last}}); err != nil {
-		t.Fatal(err)
+	last := newTestMessage(1, 5, 2, "five")
+	if failure := localCache.SaveConversations(requestContext, []api.Conversation{{ID: 1, LastSequence: 5, LastMessage: &last}}); failure != nil {
+		test.Fatal(failure)
 	}
-	c.Close()
-	db, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
-		t.Fatal(err)
+	localCache.Close()
+	database, failure := sql.Open("sqlite", "file:"+path)
+	if failure != nil {
+		test.Fatal(failure)
 	}
-	if _, err := db.Exec(`DROP TABLE sync_cursors`); err != nil {
-		t.Fatal(err)
+	if _, failure := database.Exec(`DROP TABLE sync_cursors`); failure != nil {
+		test.Fatal(failure)
 	}
-	db.Close()
-	c, err = Open(path)
-	if err != nil {
-		t.Fatal(err)
+	database.Close()
+	localCache, failure = Open(path)
+	if failure != nil {
+		test.Fatal(failure)
 	}
-	defer c.Close()
-	newLast := message(1, 8, 2, "eight")
-	if err := c.SaveConversations(ctx, []api.Conversation{{ID: 1, LastSequence: 8, LastMessage: &newLast}}); err != nil {
-		t.Fatal(err)
+	defer localCache.Close()
+	newLast := newTestMessage(1, 8, 2, "eight")
+	if failure := localCache.SaveConversations(requestContext, []api.Conversation{{ID: 1, LastSequence: 8, LastMessage: &newLast}}); failure != nil {
+		test.Fatal(failure)
 	}
-	cursor, err := c.SyncCursor(ctx, 1)
-	if err != nil || cursor != 5 {
-		t.Fatalf("cursor = %d, erro = %v; queria 5", cursor, err)
+	cursor, failure := localCache.SyncCursor(requestContext, 1)
+	if failure != nil || cursor != 5 {
+		test.Fatalf("cursor = %d, erro = %v; queria 5", cursor, failure)
 	}
 }
